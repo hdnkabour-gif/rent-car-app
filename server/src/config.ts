@@ -31,6 +31,8 @@ const EnvSchema = z.object({
   BACKUP_OFFSITE_REQUIRED: bool,
   // Daily backup run inside this service (it owns STORAGE_DIR). Opt-in, HH:MM local time.
   BACKUP_DAILY_AT: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'must be HH:MM').optional(),
+  // Delay before retrying a failed scheduled backup (at most 3 attempts per day).
+  BACKUP_RETRY_MINUTES: intFrom(30, 1, 720),
   BACKUP_TIMEZONE: z.string().default('Africa/Casablanca').refine((tz) => { try { new Intl.DateTimeFormat('en', { timeZone: tz }); return true; } catch { return false; } }, 'unknown time zone'),
 });
 
@@ -60,6 +62,7 @@ export interface AppConfig {
   /** HH:MM local time of the in-service daily backup, or undefined (off). */
   backupDailyAt?: string;
   backupTimeZone: string;
+  backupRetryMinutes: number;
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
@@ -99,5 +102,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     backupOffsiteRequired: e.BACKUP_OFFSITE_REQUIRED ?? e.NODE_ENV === 'production',
     backupDailyAt: e.BACKUP_DAILY_AT,
     backupTimeZone: e.BACKUP_TIMEZONE,
+    backupRetryMinutes: e.BACKUP_RETRY_MINUTES,
   };
 }

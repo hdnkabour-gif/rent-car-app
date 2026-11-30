@@ -158,12 +158,33 @@ export async function schemaStatus(db: Pick<pg.Pool, 'query'>, dir = MIGRATIONS_
  * Append-only ledgers (payments, audit_logs, …) stay protected by their owner-owned triggers, which the
  * runtime role cannot drop because it owns nothing.
  */
-export async function applyRuntimeGrants(pool: Pick<pg.Pool, 'query'>, role: string): Promise<void> {
+export async function applyRuntimeGrants(pool: pg.Pool | pg.PoolClient, role: string): Promise<void> {
   if (!/^[a-z_][a-z0-9_]{0,62}$/.test(role)) throw new Error('RUNTIME_DB_ROLE must be a plain lower-case role name');
-  const r = `"${role}"`;
-  await pool.query(`GRANT USAGE ON SCHEMA public TO ${r}`);
-  await pool.query(`GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO ${r}`);
-  await pool.query(`GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO ${r}`);
-  await pool.query(`REVOKE INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON schema_migrations FROM ${r}`);
-  await pool.query(`GRANT SELECT ON schema_migrations TO ${r}`);
+  // One transaction: either every grant/revoke applies, or none does.
+  // A Pool gets a dedicated client for the transaction; a client passed in is used as is.
+  const client = 'totalCount' in pool ? await (pool as pg.Pool).connect() : null;
+  const q: pg.Pool | pg.PoolClient = client ?? pool;
+  try {
+    await q.query('BEGIN');
+    const r = (await q.query<{ ok: boolean; owner: boolean; super: boolean; createrole: boolean; createdb: boolean; bypassrls: boolean; me: boolean }>(
+      `SELECT true AS ok, r.rolname = current_user AS me, r.rolsuper AS super, r.rolcreaterole AS createrole, r.rolcreatedb AS createdb,
+              r.rolbypassrls AS bypassrls,
+              EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                       WHERE n.nspname = 'public' AND pg_get_userbyid(c.relowner) = r.rolname) AS owner
+         FROM pg_roles r WHERE r.rolname = $1`, [role])).rows[0];
+    if (!r) throw new Error('RUNTIME_DB_ROLE does not exist');
+    if (r.me || r.owner || r.super || r.createrole || r.createdb || r.bypassrls) {
+      throw new Error('RUNTIME_DB_ROLE must be a separate, unprivileged role: not the migration role, not an owner of tables, no superuser/CREATEROLE/CREATEDB/BYPASSRLS');
+    }
+    const id = `"${role}"`;
+    await q.query(`GRANT USAGE ON SCHEMA public TO ${id}`);
+    await q.query(`GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO ${id}`);
+    await q.query(`GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO ${id}`);
+    await q.query(`REVOKE INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON schema_migrations FROM ${id}`);
+    await q.query(`GRANT SELECT ON schema_migrations TO ${id}`);
+    await q.query('COMMIT');
+  } catch (err) {
+    await q.query('ROLLBACK').catch(() => undefined);
+    throw err;
+  } finally { client?.release(); }
 }

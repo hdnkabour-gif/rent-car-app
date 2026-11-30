@@ -9,7 +9,14 @@
 - Opt-in daily backup inside the web service that owns `/data` (`BACKUP_DAILY_AT`, `BACKUP_TIMEZONE`, default Africa/Casablanca), single-run by advisory lock.
 - Review #42: the daily backup catches up a missed slot after a restart, never runs twice the same day (a second check inside the lock), retries at most 3 times 30 minutes apart, then logs one failure alert; `stop()` never re-arms. Semantics: at least once.
 - The migration job grants `RUNTIME_DB_ROLE` data access and read-only `schema_migrations`.
-- Tests: `server/test/release-boot.test.ts` (16).
+- Review #42-03:
+  - with a required off-site copy, a backup is successful only if `ok`, `encrypted` and `offsite_ok` are all true; an R2 failure (exit 3) is retried;
+  - the whole decision is re-evaluated inside the lock;
+  - attempts are persisted in `backup_runs`, so they survive restarts;
+  - the day runs from one local slot to the next (DST);
+  - `BACKUP_RETRY_MINUTES`;
+  - grants are applied atomically, and refuse an owner or elevated target role.
+- Tests: `server/test/release-boot.test.ts` (23).
 
 ### RC-03 — partial rental refund after a paid late fee is waived (issue #26; unmerged)
 - New `POST /api/contracts/:id/payments/:paymentId/refund` (`payments.refund`, manager only): gives back rental money the customer overpaid as ONE append-only `rental_refund` entry linked to the rental receipt, with a reason and an audit record

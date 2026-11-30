@@ -96,9 +96,11 @@ describe('daily backup reliability', () => {
   const quiet = () => { const errors: string[] = []; return { errors, logger: { info: () => undefined, warn: () => undefined, error: (_o: object, m: string) => errors.push(m) } }; };
   const noTimer = { setTimer: () => ({ unref: () => undefined }), clearTimer: () => undefined };
   // Simulates the backup script: records a run in backup_runs at the scheduler's (fake) time.
-  const recorder = (at: () => Date, ok = true) => async () => {
-    await ctx.pool.query('INSERT INTO backup_runs (started_at, ok, message) VALUES ($1, $2, $3)', [at(), ok, 'TEST scheduler']);
-    return ok ? 0 : 1;
+  // Records a run exactly as the backup script does: ok = valid local copy; offsite_ok separate (exit 3 if false).
+  const recorder = (at: () => Date, ok = true, offsiteOk: boolean | null = true) => async () => {
+    await ctx.pool.query('INSERT INTO backup_runs (started_at, ok, encrypted, message, offsite_kind, offsite_ok) VALUES ($1, $2, true, $3, $4, $5)',
+      [at(), ok, 'TEST scheduler', offsiteOk === null ? null : 's3', offsiteOk]);
+    return !ok ? 2 : offsiteOk === false ? 3 : 0;
   };
   const sched = (now: () => Date, job: () => Promise<number>, extra: Record<string, unknown> = {}) =>
     startBackupScheduler({ db: ctx.pool, at: '02:00', timeZone: 'UTC', ...quiet(), ...noTimer, now, job, ...extra } as never);
@@ -139,7 +141,7 @@ describe('daily backup reliability', () => {
     s.stop();
   });
 
-  it('counts a run that could not even start, so a broken job cannot retry forever', async () => {
+  it('counts a run that could not even start (persisted), so a broken job cannot retry forever', async () => {
     let t = new Date('2031-04-05T02:10:00Z'); let runs = 0;
     const s = sched(() => t, async () => { runs++; throw new Error('spawn failed'); }, { retryMinutes: 0 });
     await new Promise((r) => setTimeout(r, 300));
@@ -211,5 +213,103 @@ describe('schema_migrations is read-only for the runtime role', () => {
       await c.query(`DROP OWNED BY ${role}`).catch(() => undefined); await c.query(`DROP ROLE IF EXISTS ${role}`).catch(() => undefined);
       c.release();
     }
+  });
+});
+
+// Release review #42-03: R2 failure, success rule, in-lock re-evaluation, persistent attempts, DST window, grants.
+describe('daily backup: off-site success rule and persistence', () => {
+  const noTimer = { setTimer: () => ({ unref: () => undefined }), clearTimer: () => undefined };
+  const quiet = () => { const errors: string[] = []; return { errors, logger: { info: () => undefined, warn: () => undefined, error: (_o: object, m: string) => errors.push(m) } }; };
+  const rec = (at: () => Date, ok: boolean, offsiteOk: boolean | null) => async () => {
+    await ctx.pool.query('INSERT INTO backup_runs (started_at, ok, encrypted, message, offsite_kind, offsite_ok) VALUES ($1, $2, true, $3, $4, $5)',
+      [at(), ok, 'TEST scheduler', offsiteOk === null ? null : 's3', offsiteOk]);
+    return !ok ? 2 : offsiteOk === false ? 3 : 0;
+  };
+  const mk = (now: () => Date, job: () => Promise<number>, extra: Record<string, unknown> = {}) =>
+    startBackupScheduler({ db: ctx.pool, at: '02:00', timeZone: 'UTC', ...quiet(), ...noTimer, now, job, retryMinutes: 30, ...extra } as never);
+  const settle = () => new Promise((r) => setTimeout(r, 300));
+
+  it('R2 down: ok=true + offsite_ok=false (exit 3) is a FAILURE, retried after the delay; recovers when R2 is back', async () => {
+    let t = new Date('2032-01-05T02:05:00Z'); let r2up = false; let runs = 0;
+    const job = async () => { runs++; return rec(() => t, true, r2up)(); };
+    const s = mk(() => t, job); await settle();
+    expect(runs).toBe(1);                                                   // local OK, off-site failed
+    expect(await s.tick()).toBe('waiting');                                 // NOT 'done'
+    t = new Date('2032-01-05T02:40:00Z'); r2up = true; expect(await s.tick()).toBe('ran'); expect(runs).toBe(2);
+    expect(await s.tick()).toBe('done');                                    // now a real success
+    s.stop();
+  });
+
+  it('R2 down all day: bounded to MAX_ATTEMPTS, then the failure alert', async () => {
+    let t = new Date('2032-02-05T02:05:00Z'); let runs = 0; const q = quiet();
+    const s = startBackupScheduler({ db: ctx.pool, at: '02:00', timeZone: 'UTC', logger: q.logger, ...noTimer, now: () => t, retryMinutes: 30,
+      job: async () => { runs++; return rec(() => t, true, false)(); } } as never);
+    await settle();
+    for (const hhmm of ['02:40', '03:20', '04:00', '05:00']) { t = new Date(`2032-02-05T${hhmm}:00Z`); await s.tick(); }
+    expect(runs).toBe(MAX_ATTEMPTS);
+    expect(q.errors.some((m) => /FAILED after 3 attempts/.test(m))).toBe(true);
+    s.stop();
+  });
+
+  it('without a required off-site copy, a valid encrypted local backup is a success', async () => {
+    const t = new Date('2032-03-05T02:05:00Z'); let runs = 0;
+    const s = mk(() => t, async () => { runs++; return rec(() => t, true, null)(); }, { offsiteRequired: false }); await settle();
+    expect(runs).toBe(1); expect(await s.tick()).toBe('done'); s.stop();
+  });
+
+  it('attempts and the retry delay survive a restart (a job that could not start is recorded as a failed run)', async () => {
+    let t = new Date('2032-04-05T02:05:00Z'); let runs = 0;
+    const broken = async () => { runs++; throw new Error('spawn failed'); };
+    const a = mk(() => t, broken); await settle(); a.stop();
+    expect(runs).toBe(1);
+    const row = (await ctx.pool.query("SELECT ok, message FROM backup_runs WHERE started_at = $1", [t])).rows[0];
+    expect(row).toMatchObject({ ok: false }); expect(row.message).toMatch(/failed before recording/);
+    t = new Date('2032-04-05T02:10:00Z');
+    const b = mk(() => t, broken); await settle();                          // restart within the delay: no new attempt
+    expect(runs).toBe(1); expect(await b.tick()).toBe('waiting'); b.stop();
+    for (const hhmm of ['02:40', '03:20', '04:00']) {                         // each attempt after a restart
+      t = new Date(`2032-04-05T${hhmm}:00Z`); const c = mk(() => t, broken); await settle(); c.stop();
+    }
+    expect(runs).toBe(MAX_ATTEMPTS);
+  });
+
+  it('the decision is re-evaluated inside the lock: a success recorded meanwhile prevents the run', async () => {
+    const t = new Date('2032-05-05T02:05:00Z'); let runs = 0; let selects = 0;
+    const db = new Proxy(ctx.pool, { get(target, prop) {
+      if (prop === 'query') return async (sql: string, params?: unknown[]) => {
+        if (/FROM backup_runs WHERE started_at >= \$1 AND started_at < \$2/.test(sql) && /FILTER/.test(sql) && ++selects === 1) {
+          const out = await target.query(sql, params);
+          await rec(() => t, true, true)();                                   // another instance finishes right now
+          return out;
+        }
+        return target.query(sql, params as never);
+      };
+      const v = Reflect.get(target, prop); return typeof v === 'function' ? v.bind(target) : v;
+    } });
+    const s = startBackupScheduler({ db, at: '02:00', timeZone: 'UTC', ...quiet(), ...noTimer, now: () => t, job: async () => { runs++; return 0; } } as never);
+    await settle();
+    expect(runs).toBe(0); expect(await s.tick()).toBe('done'); s.stop();
+  });
+
+  it('DST: the day is slot-to-next-slot (25 h on the autumn change), not a fixed 24 h', async () => {
+    // Europe/Paris, slot 03:00: 24 Oct 2026 03:00 CEST (01:00Z) -> next slot 25 Oct 03:00 CET (02:00Z): a 25 h day.
+    const slot = latestSlotAtOrBefore(new Date('2026-10-25T01:40:00Z'), '03:00', 'Europe/Paris');
+    expect(slot.toISOString()).toBe('2026-10-24T01:00:00.000Z');
+    expect(nextRunAt(slot, '03:00', 'Europe/Paris').toISOString()).toBe('2026-10-25T02:00:00.000Z');
+    const t = new Date('2026-10-25T01:40:00Z'); let runs = 0;
+    await rec(() => new Date('2026-10-25T01:30:00Z'), true, true)();         // 24.5 h after the slot, same local day
+    const s = startBackupScheduler({ db: ctx.pool, at: '03:00', timeZone: 'Europe/Paris', ...quiet(), ...noTimer, now: () => t, job: async () => { runs++; return 0; } } as never);
+    await settle(); expect(runs).toBe(0); expect(await s.tick()).toBe('done'); s.stop();
+  });
+
+  it('grants refuse the migration role itself and elevated roles; they are applied atomically', async (t) => {
+    await expect(applyRuntimeGrants(ctx.pool, (await ctx.pool.query('SELECT current_user AS u')).rows[0].u)).rejects.toThrow(/separate, unprivileged role/);
+    await expect(applyRuntimeGrants(ctx.pool, 'role_that_does_not_exist')).rejects.toThrow(/does not exist/);
+    const can = (await ctx.pool.query<{ ok: boolean }>('SELECT rolsuper OR rolcreaterole AS ok FROM pg_roles WHERE rolname = current_user')).rows[0]!.ok;
+    if (!can) { t.skip(); return; }
+    const role = `rc_elev_${Math.random().toString(36).slice(2, 8)}`;
+    await ctx.pool.query(`CREATE ROLE ${role} NOLOGIN CREATEDB`);
+    try { await expect(applyRuntimeGrants(ctx.pool, role)).rejects.toThrow(/unprivileged/); }
+    finally { await ctx.pool.query(`DROP ROLE IF EXISTS ${role}`); }
   });
 });

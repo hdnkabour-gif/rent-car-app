@@ -8,16 +8,25 @@ import type pg from 'pg';
  * not see the files. Opt-in with BACKUP_DAILY_AT=HH:MM (local time in BACKUP_TIMEZONE). The run is the
  * same `backup` script (encryption, off-site copy, backup_runs record, manager warning on failure).
  *
+ * Success (release review #42-03): when the off-site copy is required, a run counts as successful ONLY if
+ * ok AND encrypted AND offsite_ok IS TRUE. The backup script records ok=true for a valid local copy even when
+ * the off-site copy failed (it then exits 3); that run is a FAILURE here and is retried. Without a required
+ * off-site copy, ok AND encrypted is enough (local-only semantics unchanged apart from encryption).
+ *
  * Reliability (release review #42): the scheduler CHECKS every few minutes instead of arming one timer:
  *  - catch-up: if today's slot has passed (e.g. the service was down at 02:00) and backup_runs has no
  *    successful run since that slot, it runs now;
- *  - no second run the same day: the check is repeated inside a PostgreSQL advisory lock, so a second
- *    instance (or a restart right after a run) sees the recorded success and does nothing;
- *  - bounded retry: a failed run is retried after BACKUP_RETRY_MINUTES, at most MAX_ATTEMPTS per slot,
- *    then one "FAILED after N attempts" error is logged (the manager already sees the failed run);
+ *  - the whole decision (success, attempts, retry delay) is re-evaluated inside a PostgreSQL advisory lock,
+ *    so a second instance or a restart sees what was recorded and does not start an extra run;
+ *  - bounded retry: a failed run is retried after BACKUP_RETRY_MINUTES, at most MAX_ATTEMPTS per slot. The
+ *    attempts are counted from backup_runs, so the counter and the delay survive a restart: an attempt that
+ *    left no row (the job could not start, or crashed) is recorded as a failed row by the scheduler;
+ *  - after MAX_ATTEMPTS, each instance logs a "FAILED after N attempts" error (not guaranteed to be one
+ *    message globally); the manager also sees the failed backup in the app;
+ *  - the "day" is the window from one local slot to the next (DST-safe: 23 h or 25 h days);
  *  - stop() also prevents any re-arm after an in-flight run.
- * Delivery is AT LEAST ONCE per day, never "exactly once": if the lock-holding connection is lost while a
- * backup runs, another instance may start a second backup (two backups, never zero).
+ * Not "exactly once" and not a guarantee: if the lock-holding connection is lost while a backup runs, another
+ * instance may start a second backup; if every attempt fails, the day has no backup and the alert/warning fire.
  */
 const LOCK_KEY = 72_410_002;
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -87,15 +96,27 @@ export function latestSlotAtOrBefore(now: Date, at: string, timeZone: string): D
 export const MAX_ATTEMPTS = 3;
 
 interface SlotState { ok: number; failed: number; lastFailAt: Date | null }
-async function slotState(db: Pick<pg.Pool, 'query'>, slot: Date): Promise<SlotState> {
+/** Runs recorded in [slot, next slot): successful ones per the success rule, every other one is a failure. */
+async function slotState(db: Pick<pg.Pool, 'query'>, slot: Date, nextSlot: Date, offsiteRequired: boolean): Promise<SlotState> {
+  const success = offsiteRequired ? 'ok AND encrypted AND offsite_ok IS TRUE' : 'ok AND encrypted';
   const { rows } = await db.query<{ ok: string; failed: string; last_fail: Date | null }>(
-    `SELECT count(*) FILTER (WHERE ok) AS ok, count(*) FILTER (WHERE NOT ok) AS failed, max(started_at) FILTER (WHERE NOT ok) AS last_fail
-       FROM backup_runs WHERE started_at >= $1 AND started_at < $1::timestamptz + interval '1 day'`, [slot]);
+    `SELECT count(*) FILTER (WHERE ${success}) AS ok, count(*) FILTER (WHERE NOT (${success})) AS failed,
+            max(started_at) FILTER (WHERE NOT (${success})) AS last_fail
+       FROM backup_runs WHERE started_at >= $1 AND started_at < $2`, [slot, nextSlot]);
   return { ok: Number(rows[0]!.ok), failed: Number(rows[0]!.failed), lastFailAt: rows[0]!.last_fail };
+}
+type Decision = 'done' | 'gave-up' | 'waiting' | 'run';
+function decide(st: SlotState, nowMs: number, retryMs: number): Decision {
+  if (st.ok > 0) return 'done';
+  if (st.failed >= MAX_ATTEMPTS) return 'gave-up';
+  if (st.lastFailAt && nowMs - new Date(st.lastFailAt).getTime() < retryMs) return 'waiting';
+  return 'run';
 }
 
 export interface SchedulerOptions {
   db: pg.Pool; at: string; timeZone: string; logger: Logger;
+  /** Same as BACKUP_OFFSITE_REQUIRED: success then requires offsite_ok IS TRUE. */
+  offsiteRequired?: boolean;
   job?: () => Promise<number>; now?: () => Date;
   checkEveryMs?: number; retryMinutes?: number;
   setTimer?: (fn: () => void, ms: number) => { unref?: () => void } | NodeJS.Timeout;
@@ -110,36 +131,49 @@ export function startBackupScheduler(opts: SchedulerOptions): { stop: () => void
   const setTimer = opts.setTimer ?? ((fn, ms) => setTimeout(fn, ms));
   const clearTimer = opts.clearTimer ?? ((t) => clearTimeout(t as NodeJS.Timeout));
   let stopped = false, timer: unknown, running = false;
-  const localAttempts = new Map<number, number>();   // attempts that left no backup_runs row (e.g. could not start)
+  const offsiteRequired = opts.offsiteRequired ?? true;
   const alerted = new Set<number>();
+  // An attempt that leaves no backup_runs row (could not start, crashed before recording) is recorded here,
+  // so attempts and the retry delay are persistent and survive restarts.
+  const recordFailure = async (startedAt: Date, message: string) => {
+    await opts.db.query('INSERT INTO backup_runs (started_at, ok, encrypted, message) VALUES ($1, false, false, $2)', [startedAt, message.slice(0, 1000)]);
+  };
   const tick = async (): Promise<'ran' | 'done' | 'waiting' | 'gave-up' | 'locked' | 'stopped'> => {
     if (stopped) return 'stopped';
     if (running) return 'waiting';
     const slot = latestSlotAtOrBefore(now(), opts.at, opts.timeZone), key = slot.getTime();
-    const st = await slotState(opts.db, slot);
-    if (st.ok > 0) return 'done';
-    const attempts = Math.max(st.failed, localAttempts.get(key) ?? 0);
-    if (attempts >= MAX_ATTEMPTS) {
-      if (!alerted.has(key)) { alerted.add(key); opts.logger.error({ slot: slot.toISOString(), attempts }, `Daily backup FAILED after ${attempts} attempts: no successful backup for this day`); }
-      return 'gave-up';
+    const nextSlot = nextRunAt(slot, opts.at, opts.timeZone);
+    const outside = decide(await slotState(opts.db, slot, nextSlot, offsiteRequired), now().getTime(), retryMs);
+    if (outside === 'gave-up' && !alerted.has(key)) {
+      alerted.add(key);
+      opts.logger.error({ slot: slot.toISOString(), attempts: MAX_ATTEMPTS }, `Daily backup FAILED after ${MAX_ATTEMPTS} attempts: no successful backup for this day`);
     }
-    if (st.lastFailAt && now().getTime() - new Date(st.lastFailAt).getTime() < retryMs) return 'waiting';
+    if (outside !== 'run') return outside;
     running = true;
     try {
       const r = await runExclusive(opts.db, async () => {
-        if ((await slotState(opts.db, slot)).ok > 0) return -1;            // another instance just did it
-        localAttempts.set(key, (localAttempts.get(key) ?? 0) + 1);
-        return job();
+        // Re-evaluate the WHOLE decision under the lock: another instance may have succeeded or failed meanwhile.
+        const inside = decide(await slotState(opts.db, slot, nextSlot, offsiteRequired), now().getTime(), retryMs);
+        if (inside !== 'run') return inside === 'done' ? -1 : -2;
+        const startedAt = now();
+        const before = Number((await opts.db.query<{ n: string }>('SELECT count(*) AS n FROM backup_runs WHERE started_at >= $1 AND started_at < $2', [slot, nextSlot])).rows[0]!.n);
+        let code: number;
+        try { code = await job(); } catch (err) { code = 1; opts.logger.error({ err: { message: (err as Error).message } }, 'Daily backup could not start'); }
+        const after = Number((await opts.db.query<{ n: string }>('SELECT count(*) AS n FROM backup_runs WHERE started_at >= $1 AND started_at < $2', [slot, nextSlot])).rows[0]!.n);
+        if (code !== 0 && after === before) await recordFailure(startedAt, `scheduled backup failed before recording a run (exit ${code})`);
+        return code;
       });
       if (!r.ran) { opts.logger.info({}, 'Daily backup skipped: another instance holds the lock'); return 'locked'; }
       if (r.code === -1) return 'done';
+      if (r.code === -2) return 'waiting';
       if (r.code === 0) opts.logger.info({ slot: slot.toISOString() }, 'Daily backup finished');
-      else opts.logger.error({ exitCode: r.code, slot: slot.toISOString() }, 'Daily backup FAILED (recorded in backup_runs; the manager is warned); will retry');
+      else opts.logger.error({ exitCode: r.code, slot: slot.toISOString() }, r.code === 3
+        ? 'Daily backup: local copy OK but the OFF-SITE copy FAILED (counted as a failure; will retry)'
+        : 'Daily backup FAILED (recorded in backup_runs; the manager is warned); will retry');
       return 'ran';
     } catch (err) {
-      // The attempt was already counted inside the lock (before job()); a failure to reach the lock is not an attempt.
-      opts.logger.error({ err: { message: (err as Error).message } }, 'Daily backup could not start');
-      return 'ran';
+      opts.logger.error({ err: { message: (err as Error).message } }, 'Daily backup check failed');
+      return 'waiting';
     } finally { running = false; }
   };
   const loop = () => {

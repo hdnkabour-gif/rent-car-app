@@ -33,7 +33,7 @@ const housekeeping = setInterval(() => {
 housekeeping.unref();
 
 const backupScheduler = config.backupDailyAt
-  ? startBackupScheduler({ db, at: config.backupDailyAt, timeZone: config.backupTimeZone, logger })
+  ? startBackupScheduler({ db, at: config.backupDailyAt, timeZone: config.backupTimeZone, logger, offsiteRequired: config.backupOffsiteRequired, retryMinutes: config.backupRetryMinutes })
   : undefined;
 
 function shutdown(signal: string) {
