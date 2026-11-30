@@ -254,3 +254,16 @@ STORAGE_DIR=/data/files BACKUP_DIR=<folder holding any staging backups> npm run 
 - Record in #16 the status and the `usedBy` references of the two rows: synthetic data only, no content.
 - If a backup holds the bytes, `--apply` restores them identically.
 - If none does, the rows stay as they are and the app keeps answering "file missing" (410) for them. **Do not delete the rows or upload look-alike files.**
+
+## Release layout: migrations, start-up and daily backup (2026-11-30)
+- **Migration job** (a separate Railway service or one-off job, same image): `npm run migrate:prod -w server` with `MIGRATION_DATABASE_URL` set to the **owner** role. Nothing else runs with that role.
+- **Web service:** `npm run start -w server` (server only; **no migration**), `DATABASE_URL` = **runtime** role (SELECT/INSERT/UPDATE/DELETE only). At start-up it refuses to serve (exit 1) if:
+  - `MIGRATION_DATABASE_URL` is present (production);
+  - `schema_migrations` cannot be read;
+  - a migration of the build is missing, an unknown one is applied, or a checksum differs.
+
+  Deploying a new version before its migration job therefore fails closed, and Railway keeps the previous deployment.
+- **Daily backup inside the web service**, the one that owns `/data` (a separate cron service has no `/data`): `BACKUP_DAILY_AT=02:00`, `BACKUP_TIMEZONE=Africa/Casablanca`.
+  - It runs the same `backup` script: encrypted, off-site, recorded in `backup_runs`, and the manager is warned on failure.
+  - A PostgreSQL advisory lock allows a single run even if the service is scaled.
+  - The image includes the `pg_dump` 16/18 clients.

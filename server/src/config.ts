@@ -29,6 +29,9 @@ const EnvSchema = z.object({
   MAX_UPLOAD_MB: intFrom(10, 1, 50),
   // The manager is warned when no encrypted off-site copy / restore drill is recorded (default: production).
   BACKUP_OFFSITE_REQUIRED: bool,
+  // Daily backup run inside this service (it owns STORAGE_DIR). Opt-in, HH:MM local time.
+  BACKUP_DAILY_AT: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'must be HH:MM').optional(),
+  BACKUP_TIMEZONE: z.string().default('Africa/Casablanca').refine((tz) => { try { new Intl.DateTimeFormat('en', { timeZone: tz }); return true; } catch { return false; } }, 'unknown time zone'),
 });
 
 export interface AppConfig {
@@ -54,6 +57,9 @@ export interface AppConfig {
   maxUploadBytes: number;
   /** Warn the manager when the last backup was not copied off-site or no recent restore drill exists. */
   backupOffsiteRequired: boolean;
+  /** HH:MM local time of the in-service daily backup, or undefined (off). */
+  backupDailyAt?: string;
+  backupTimeZone: string;
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
@@ -91,5 +97,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     storageDirIsDefault: !env.STORAGE_DIR,
     maxUploadBytes: e.MAX_UPLOAD_MB * 1024 * 1024,
     backupOffsiteRequired: e.BACKUP_OFFSITE_REQUIRED ?? e.NODE_ENV === 'production',
+    backupDailyAt: e.BACKUP_DAILY_AT,
+    backupTimeZone: e.BACKUP_TIMEZONE,
   };
 }

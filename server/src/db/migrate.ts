@@ -113,3 +113,40 @@ export async function migrate(pool: pg.Pool, dir = MIGRATIONS_DIR): Promise<stri
     client.release();
   }
 }
+
+export interface SchemaStatus {
+  upToDate: boolean;
+  applied: number;
+  expected: number;
+  latest: string | null;
+  missing: string[];
+  unexpected: string[];
+  checksumMismatches: string[];
+  /** True when schema_migrations could not be read (missing table or database unavailable). */
+  unreadable: boolean;
+}
+
+/**
+ * Compares the migrations recorded in the database with the files shipped in this build: every file
+ * must be applied, nothing unknown may be applied, and every checksum must match. Read-only.
+ */
+export async function schemaStatus(db: Pick<pg.Pool, 'query'>, dir = MIGRATIONS_DIR): Promise<SchemaStatus> {
+  const files = await loadMigrations(dir);
+  const expectedVersions = files.map((f) => f.version);
+  const known = new Map(files.map((f) => [f.version, f.checksum]));
+  let applied: { version: string; checksum: string }[];
+  try {
+    applied = (await db.query<{ version: string; checksum: string }>('SELECT version, checksum FROM schema_migrations ORDER BY version')).rows;
+  } catch {
+    return { upToDate: false, applied: 0, expected: files.length, latest: null, missing: expectedVersions, unexpected: [], checksumMismatches: [], unreadable: true };
+  }
+  const installed = new Set(applied.map((row) => row.version));
+  const missing = expectedVersions.filter((version) => !installed.has(version));
+  const unexpected = applied.filter((row) => !known.has(row.version)).map((row) => row.version);
+  const checksumMismatches = applied.filter((row) => known.has(row.version) && known.get(row.version) !== row.checksum).map((row) => row.version);
+  return {
+    upToDate: missing.length === 0 && unexpected.length === 0 && checksumMismatches.length === 0,
+    applied: applied.length, expected: files.length, latest: applied.at(-1)?.version ?? null,
+    missing, unexpected, checksumMismatches, unreadable: false,
+  };
+}
