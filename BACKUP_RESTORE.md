@@ -267,3 +267,10 @@ STORAGE_DIR=/data/files BACKUP_DIR=<folder holding any staging backups> npm run 
   - It runs the same `backup` script: encrypted, off-site, recorded in `backup_runs`, and the manager is warned on failure.
   - A PostgreSQL advisory lock allows a single run even if the service is scaled.
   - The image includes the `pg_dump` 16/18 clients.
+- **Runtime grants:** with `RUNTIME_DB_ROLE=<runtime role name>` set on the **migration job**, after migrating it grants that role data access on every table and sequence, and **read-only** on `schema_migrations`. The runtime role can verify the schema but never forge or erase migration history. Append-only ledgers stay protected by their owner-owned triggers.
+- **Daily backup reliability:** the scheduler checks every 5 minutes.
+  - **Catch-up:** if the day's slot has passed with no successful run in `backup_runs` (for example, the service was down at 02:00), it runs.
+  - **No second run the same day:** the check is repeated inside a PostgreSQL advisory lock.
+  - **Retries:** a failure is retried after 30 minutes, at most 3 times per day, then one `FAILED after 3 attempts` error is logged; the manager also sees the failed or old backup.
+  - `stop()` never re-arms.
+  - **Semantics: at least once per day, not exactly once.** If the lock connection is lost during a run, another instance may start a second backup.

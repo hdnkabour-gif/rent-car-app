@@ -150,3 +150,20 @@ export async function schemaStatus(db: Pick<pg.Pool, 'query'>, dir = MIGRATIONS_
     missing, unexpected, checksumMismatches, unreadable: false,
   };
 }
+
+/**
+ * Run by the migration job (owner role) after migrating, when RUNTIME_DB_ROLE is set: the runtime role gets
+ * data access on every table and sequence (including tables created by later migrations), and is READ-ONLY on
+ * schema_migrations, so it can verify the schema at start-up but never forge or erase migration history.
+ * Append-only ledgers (payments, audit_logs, …) stay protected by their owner-owned triggers, which the
+ * runtime role cannot drop because it owns nothing.
+ */
+export async function applyRuntimeGrants(pool: Pick<pg.Pool, 'query'>, role: string): Promise<void> {
+  if (!/^[a-z_][a-z0-9_]{0,62}$/.test(role)) throw new Error('RUNTIME_DB_ROLE must be a plain lower-case role name');
+  const r = `"${role}"`;
+  await pool.query(`GRANT USAGE ON SCHEMA public TO ${r}`);
+  await pool.query(`GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO ${r}`);
+  await pool.query(`GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO ${r}`);
+  await pool.query(`REVOKE INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON schema_migrations FROM ${r}`);
+  await pool.query(`GRANT SELECT ON schema_migrations TO ${r}`);
+}

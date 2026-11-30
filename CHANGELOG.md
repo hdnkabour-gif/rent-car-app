@@ -7,7 +7,9 @@
 - The web process **refuses to start** when, in production, `MIGRATION_DATABASE_URL` is set on it, or when the schema does not match the build (missing, unknown or checksum-changed migration, or unreadable `schema_migrations`).
 - The `/schema` health route uses the same check.
 - Opt-in daily backup inside the web service that owns `/data` (`BACKUP_DAILY_AT`, `BACKUP_TIMEZONE`, default Africa/Casablanca), single-run by advisory lock.
-- Tests: `server/test/release-boot.test.ts` (9).
+- Review #42: the daily backup catches up a missed slot after a restart, never runs twice the same day (a second check inside the lock), retries at most 3 times 30 minutes apart, then logs one failure alert; `stop()` never re-arms. Semantics: at least once.
+- The migration job grants `RUNTIME_DB_ROLE` data access and read-only `schema_migrations`.
+- Tests: `server/test/release-boot.test.ts` (16).
 
 ### RC-03 — partial rental refund after a paid late fee is waived (issue #26; unmerged)
 - New `POST /api/contracts/:id/payments/:paymentId/refund` (`payments.refund`, manager only): gives back rental money the customer overpaid as ONE append-only `rental_refund` entry linked to the rental receipt, with a reason and an audit record
