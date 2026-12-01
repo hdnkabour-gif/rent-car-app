@@ -19,8 +19,11 @@ export default defineRailway((ctx) => {
     // The Express server also serves web/dist through WEB_DIST_DIR.
     start: "npm run start -w server",
 
-    // The migration runner is emitted by the server TypeScript build.
-    // This runs before each deploy; migrations are forward-only/idempotent.
+    // The migration runner is emitted by the server TypeScript build; forward-only/idempotent.
+    // DEMO ONLY: here preDeploy shares the web service's variables. For the client release, run
+    // migrations in a SEPARATE job service holding MIGRATION_DATABASE_URL (owner role) and give this
+    // web service only a runtime-role DATABASE_URL: `start` no longer migrates and refuses a schema that
+    // does not match the build (BACKUP_RESTORE.md, "Release layout").
     preDeploy: "node server/dist/src/scripts/migrate.js",
 
     // Unauthenticated endpoint that verifies PostgreSQL connectivity without

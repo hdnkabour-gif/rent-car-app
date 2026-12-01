@@ -2,6 +2,7 @@ import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import request from 'supertest';
 import { checkStorageWritable } from '../src/storage/health.js';
 import { createUser, loginAgent, setupTestApp } from './helpers.js';
 
@@ -30,9 +31,25 @@ describe('safe storage health probe', () => {
       const agent = await loginAgent(ctx.app, manager.email, manager.password);
       const res = await agent.get('/api/system/status').expect(200);
       expect(res.body.storage).toMatchObject({
-        persistentConfigured: false, writable: false, persistenceVerified: false, warning: true,
+        configured: true, persistentConfigured: false, writable: false, persistenceVerified: false, warning: true,
       });
       expect(JSON.stringify(res.body)).not.toContain(root);
+      const health = await request(ctx.app).get('/api/health/storage').expect(503);
+      expect(health.body).toEqual({ status: 'unavailable' });
+    } finally {
+      await ctx.pool.end();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('reports a configured writable root without revealing the path', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'fleetora-ready-'));
+    const ctx = await setupTestApp({ STORAGE_DIR: root });
+    try {
+      const health = await request(ctx.app).get('/api/health/storage').expect(200);
+      expect(health.body).toEqual({ status: 'ok' });
+      expect(health.headers['cache-control']).toBe('no-store');
+      expect(await readdir(root)).toEqual([]);
     } finally {
       await ctx.pool.end();
       await rm(root, { recursive: true, force: true });

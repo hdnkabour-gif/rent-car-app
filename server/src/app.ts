@@ -98,7 +98,7 @@ export function createApp({ config, db, logger, storage = new LocalDiskStorage(p
     next();
   });
   api.use(csrfProtection(config.appOrigins));
-  api.use('/health', healthRouter(db));
+  api.use('/health', healthRouter(db, config));
   api.use('/branding', brandingRouter(db, storage));
   // Guest invitation routes are anonymous but require both a long UUID link and a time-limited code.
   api.use('/guest-intakes', customerIntakeGuestRouter(db, config, storage));
