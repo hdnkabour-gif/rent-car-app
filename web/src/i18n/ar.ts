@@ -1004,6 +1004,7 @@ export const ar: Record<MessageKey, string> = {
   'dashboard.quickDepartures': 'انطلاقات اليوم',
   'dashboard.quickReturns': 'الإرجاع (العقود الجارية)',
   'safety.title': 'حماية البيانات: يجب الضبط',
+  'safety.storageUnwritable': 'تم إعداد تخزين الصور والوثائق، لكن فحص القراءة والكتابة فشل. لا ترفع الوثائق قبل التحقق.',
   'safety.storage': 'الصور والوثائق ليست في تخزين دائم (STORAGE_DIR غير محدد): ستضيع عند النشر القادم.',
   'safety.noBackup': 'لا توجد أي نسخة احتياطية مسجلة. شغّل النسخ الاحتياطي (انظر BACKUP_RESTORE.md).',
   'safety.backupFailed': 'فشلت آخر نسخة احتياطية ({time}).',
