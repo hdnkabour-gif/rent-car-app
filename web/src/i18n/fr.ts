@@ -1002,6 +1002,7 @@ export const fr = {
   'dashboard.quickDepartures': 'Départs du jour',
   'dashboard.quickReturns': 'Retours (contrats en cours)',
   'safety.title': 'Protection des données : à régler',
+  'safety.storageUnwritable': 'Le stockage des photos et documents est configuré, mais le test de lecture/écriture a échoué. Ne déposez pas de documents avant vérification.',
   'safety.storage': 'Les photos et documents ne sont pas sur un stockage permanent (STORAGE_DIR non défini) : ils seraient perdus au prochain déploiement.',
   'safety.noBackup': 'Aucune sauvegarde enregistrée. Lancez la sauvegarde (voir BACKUP_RESTORE.md).',
   'safety.backupFailed': 'La dernière sauvegarde a échoué ({time}).',

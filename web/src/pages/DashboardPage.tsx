@@ -101,7 +101,7 @@ function ContractsToday() {
 function DataSafety() {
   const { t, formatDateTime } = useI18n();
   const { data } = useApi<{
-    storage: { warning: boolean };
+    storage: { warning: boolean; configured?: boolean; writable?: boolean };
     backup: {
       warning: boolean; last: { at: string; ok: boolean } | null; lastOkAt: string | null; overdueHours: number;
       offsite?: { warning: boolean; last: { at: string; ok: boolean } | null; lastOkAt: string | null };
@@ -115,7 +115,7 @@ function DataSafety() {
     <details className="agenda-safety" role="alert">
       <summary><ShieldAlert size={21} aria-hidden="true"/><span>{t('safety.title')}</span><ChevronDown size={19} aria-hidden="true"/></summary>
       <ul>
-        {data.storage.warning && <li>{t('safety.storage')}</li>}
+        {data.storage.warning && <li>{t(data.storage.configured === true && data.storage.writable === false ? 'safety.storageUnwritable' : 'safety.storage')}</li>}
         {data.backup.warning && (
           <li>
             {data.backup.last === null

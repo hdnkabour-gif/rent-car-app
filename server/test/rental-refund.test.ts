@@ -13,8 +13,12 @@ let cas: string;
 let client: string;
 let employeeId: string;
 
-const at = (days: number, hour = 10) => {
-  const d = new Date(Date.now() + days * 86400_000);
+// Always use the business time zone. A UTC date is still yesterday during
+// the first hour after midnight in Casablanca. End at next local midnight.
+const at = (days: number, hour = 0) => {
+  const localDate = new Date().toLocaleDateString('en-CA', { timeZone: 'Africa/Casablanca' });
+  const d = new Date(localDate + 'T12:00:00Z');
+  d.setUTCDate(d.getUTCDate() + days);
   return `${d.toISOString().slice(0, 10)}T${String(hour).padStart(2, '0')}:00`;
 };
 const today = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Africa/Casablanca' });
@@ -31,7 +35,7 @@ async function vehicle(plate: string, dailyRateCents = 10000) {
 /** Rent 100.00 for one day, deposit 500.00 cash, returned 2 h late, fee 20.00 charged and paid in one receipt of 120.00. */
 async function paidLateFee(plate: string, method: 'cash' | 'transfer' = 'cash') {
   const v = await vehicle(plate);
-  const r = (await employee.post('/api/reservations').set(CSRF).send({ customerId: client, vehicleId: v, start: at(0, 0), end: at(0, 23) }).expect(201)).body.reservation;
+  const r = (await employee.post('/api/reservations').set(CSRF).send({ customerId: client, vehicleId: v, start: at(0, 0), end: at(1, 0) }).expect(201)).body.reservation;
   const k = (await employee.post('/api/contracts/checkout').set(CSRF)
     .send({ reservationId: r.id, kmOut: 1000, fuelOut: 8, washedOut: true, documentsOut: ['Carte grise'], payments: [{ kind: 'deposit_in', method: 'cash', amountCents: 50000 }] })
     .expect(201)).body.contract;
