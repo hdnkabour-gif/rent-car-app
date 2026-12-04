@@ -1,0 +1,3 @@
+{"id":"RC-01-security","status":"PASS","scope":"API","at":"2026-12-04T12:57:29.166Z","evidence":{"anonymous":401,"employeeAdminAccess":403,"selfEscalation":403,"roleUnchanged":true,"managerAccess":200,"ui":"NOT RUN"}}
+{"id":"RC-10-partial-payments","status":"PASS","scope":"API","at":"2026-12-04T12:57:29.261Z","evidence":{"totalCents":90000,"paidCents":90000,"restCents":0,"paymentCount":2,"uniquePaymentIds":2,"printedReceipts":"NOT RUN"}}
+{"id":"RC-11-deposit-separation","status":"PASS","scope":"API","at":"2026-12-04T12:57:29.282Z","evidence":{"rentalPaidCents":90000,"rentalRestCents":0,"depositHeldCents":200000,"reportReconciliation":"NOT RUN"}}

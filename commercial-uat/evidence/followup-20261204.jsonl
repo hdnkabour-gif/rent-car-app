@@ -1,0 +1,2 @@
+{"id":"RC-04-concurrent-overlap","status":"PASS","scope":"API","at":"2026-12-04T12:59:41.690Z","evidence":{"concurrentRequests":2,"statuses":[201,409],"persistedReservations":1}}
+{"id":"RC-16-zero-entitlement-refund","status":"PASS","scope":"API","at":"2026-12-04T12:59:41.745Z","evidence":{"entitlementCents":0,"attemptCents":40000,"status":409,"code":"nothing_to_refund","balancesAndPaymentCountUnchanged":true,"positiveEntitlementBounds":"NOT RUN"}}
