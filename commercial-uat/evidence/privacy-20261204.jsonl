@@ -1,0 +1,9 @@
+{"id":"RC-02-vehicle-uniqueness","status":"PASS","scope":"API","at":"2026-12-04T18:42:48.795Z","evidence":{"created":201,"duplicate":409}}
+{"id":"RC-03-price-and-RC-07-new-licence-warning","status":"PASS","scope":"API","at":"2026-12-04T18:42:48.848Z","evidence":{"days":3,"dailyCents":30000,"totalCents":90000,"licenceWarning":true}}
+{"id":"RC-05-reservation-cancel","status":"PASS","scope":"API","at":"2026-12-04T18:42:48.865Z","evidence":{"status":"cancelled","paymentRowsUnchanged":true,"advanceDepositCase":"NOT RUN"}}
+{"id":"RC-08-intake-consent-human-review","status":"PASS","scope":"API","at":"2026-12-04T18:42:49.163Z","evidence":{"noConsent":400,"upload":201,"employeeOCR":403,"disabledLocalOCR":503,"pendingHumanReview":true,"realOCR":"NOT RUN; no external OCR touched"}}
+{"id":"RC-18-private-documents","status":"FAIL","scope":"API","at":"2026-12-04T18:42:49.169Z","error":"expected 403 \"Forbidden\", got 404 \"Not Found\""}
+{"id":"RC-18-private-documents","status":"PASS","scope":"API","at":"2026-12-04T18:43:34.719Z","evidence":{"anonymous":401,"unscopedEmployee":404,"manager":200,"cacheControl":"private, no-store"}}
+{"id":"RC-09-expired-reused-invites","status":"PASS","scope":"API","at":"2026-12-04T18:43:34.832Z","evidence":{"acceptedLinkReplay":410,"expiredLink":410}}
+{"id":"RC-19-maintenance-checkout","status":"PASS","scope":"API","at":"2026-12-04T18:43:34.877Z","evidence":{"reservationWarning":true,"checkout":409,"code":"vehicle_not_ready"}}
+{"id":"RC-20-export-net-refunds","status":"PASS","scope":"API","at":"2026-12-04T18:43:34.887Z","evidence":{"export":200,"negativeRefundPresent":true,"fullTotalsReconciliation":"NOT RUN"}}
