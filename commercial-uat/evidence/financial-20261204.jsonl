@@ -1,0 +1,6 @@
+{"id":"RC-12-checkin","status":"PASS","scope":"API","at":"2026-12-04T18:36:58.934Z","evidence":{"kmOut":10000,"kmIn":10300,"driven":300,"contractStatus":"closed","vehicleStatus":"inspection_pending"}}
+{"id":"RC-13-manager-late-fee","status":"PASS","scope":"API","at":"2026-12-04T18:36:58.978Z","evidence":{"employee":403,"manager":200,"baseCents":60000,"feeCents":30000,"totalCents":90000}}
+{"id":"RC-16-positive-entitlement-bounds","status":"PASS","scope":"API","at":"2026-12-04T18:36:59.054Z","evidence":{"entitlementCents":30000,"attemptCents":40000,"managerExcess":409,"employee":403,"unchanged":true}}
+{"id":"RC-15-refund-direction-replay","status":"PASS","scope":"API","at":"2026-12-04T18:36:59.085Z","evidence":{"paidBeforeCents":90000,"refundCents":30000,"paidAfterCents":60000,"remainingCents":0,"refundRows":1,"replay":409}}
+{"id":"RC-14-deposit-retention","status":"PASS","scope":"API","at":"2026-12-04T18:36:59.129Z","evidence":{"receivedCents":200000,"keptCents":30000,"returnedCents":170000,"heldCents":0,"rentalPaidCents":60000}}
+{"id":"RC-17-cash-reconciliation","status":"PASS","scope":"API","at":"2026-12-04T18:36:59.155Z","evidence":{"rentalNetCents":60000,"depositNetCents":30000,"expectedCents":90000,"countedCents":90000,"difference":0,"duplicateClose":409,"openingFloatScenario":"BLOCKED: no opening-float endpoint in current API"}}
