@@ -51,6 +51,7 @@ export type Warning =
   | 'start_in_past';
 
 export interface Quote {
+  requiresMaintenanceApproval?: boolean;
   days: number;
   listDailyCents: number;
   dailyCents: number;

@@ -38,6 +38,8 @@ const ReservationBody = z
     priceReason: optText(500),
     depositCents: z.number().int().min(0).max(100_000_000).nullish(),
     notes: optText(2000),
+    maintenanceApproved: z.boolean().optional(),
+    maintenanceReason: optText(500),
   })
   .strict()
   .refine((b) => b.end > b.start, { message: 'The return is before the pickup', path: ['end'] });
@@ -237,7 +239,19 @@ function assertPriceAllowed(auth: ResolvedSession, q: Quote, b: ReservationInput
   }
 }
 
+// The caller holds the vehicle lock in the same transaction as the write.
+async function maintenanceApproval(db: Queryable, auth: ResolvedSession, vehicle: { id: string; status: string }, start: Date, end: Date, approved: boolean | undefined, reason: string | null) {
+  if (vehicle.status === 'retired') throw new AppError(409, 'vehicle_retired', 'The vehicle is retired');
+  if (vehicle.status !== 'maintenance') return null;
+  if (auth.user.role !== 'manager') throw new AppError(403, 'maintenance_approval_required', 'A manager must approve this booking');
+  const future = await db.query<{ ok: boolean }>('SELECT $1::timestamptz > clock_timestamp() AS ok', [start]);
+  if (!future.rows[0]?.ok) throw new AppError(409, 'maintenance_future_only', 'Only a future maintenance booking can be approved');
+  if (!approved || !reason || reason.length < 3) throw new AppError(400, 'maintenance_confirmation_required', 'Confirm the maintenance warning and give a reason');
+  return { approvedBy: auth.user.id, vehicleId: vehicle.id, vehicleStatus: vehicle.status, start, end, reason };
+}
+
 const quoteDto = (q: Quote) => ({
+  requiresMaintenanceApproval: q.vehicle.status === 'maintenance',
   startAt: q.startAt,
   endAt: q.endAt,
   days: q.days,
@@ -409,6 +423,7 @@ export function reservationsRouter(db: Db): Router {
         assertBranchInScope(auth, q.vehicle.branch_id);
         assertPriceAllowed(auth, q, b);
         if (q.conflicts.length) throw unavailable();
+        const approval = await maintenanceApproval(tx, auth, q.vehicle, q.startAt, q.endAt, b.maintenanceApproved, b.maintenanceReason);
         const { rows } = await tx.query<{ id: string }>(
           `INSERT INTO reservations (branch_id, return_branch_id, customer_id, vehicle_id, start_at, end_at, days, pickup_place,
                                      pickup_details, return_place, return_details, list_daily_cents, daily_cents, price_reason,
@@ -432,8 +447,9 @@ export function reservationsRouter(db: Db): Router {
           action: 'reservation.create',
           targetType: 'reservation',
           targetId: id,
-          metadata: { reference: reservationRef(row.number), days: q.days, totalCents: q.totalCents, priceChanged: q.priceChanged, priceReason: q.priceChanged ? b.priceReason : null },
+          metadata: { reference: reservationRef(row.number), days: q.days, totalCents: q.totalCents, priceChanged: q.priceChanged, priceReason: q.priceChanged ? b.priceReason : null, maintenanceApproval: approval },
         });
+        if (approval) await recordAudit(tx, { ...auditContext(req, res), action: 'reservation.maintenance_approve', targetType: 'reservation', targetId: id, metadata: approval });
         return { row, warnings: q.warnings };
       });
       res.status(201).json({ reservation: toDto(out.row), warnings: out.warnings });
@@ -468,6 +484,7 @@ export function reservationsRouter(db: Db): Router {
         const priceTouched = q.dailyCents !== before.daily_cents || q.listDailyCents !== before.list_daily_cents;
         if (priceTouched) assertPriceAllowed(auth, q, b);
         if (q.conflicts.length) throw unavailable();
+        const approval = await maintenanceApproval(tx, auth, q.vehicle, q.startAt, q.endAt, b.maintenanceApproved, b.maintenanceReason);
         await tx.query(
           `UPDATE reservations SET branch_id = $2, return_branch_id = $3, vehicle_id = $4, start_at = $5, end_at = $6, days = $7,
                   pickup_place = $8, pickup_details = $9, return_place = $10, return_details = $11, list_daily_cents = $12,
@@ -503,6 +520,7 @@ export function reservationsRouter(db: Db): Router {
             metadata: { reference: reservationRef(after.number), changes },
           });
         }
+        if (approval) await recordAudit(tx, { ...auditContext(req, res), action: 'reservation.maintenance_approve', targetType: 'reservation', targetId: id, metadata: approval });
         return { row: after, warnings: q.warnings };
       });
       res.json({ reservation: toDto(out.row), warnings: out.warnings });
@@ -536,8 +554,9 @@ export function reservationsRouter(db: Db): Router {
           action: event === 'cancelled' ? 'reservation.cancel' : 'reservation.no_show',
           targetType: 'reservation',
           targetId: id,
-          metadata: { reference: reservationRef(before.number), reason },
+          metadata: { reference: reservationRef(before.number), reason, maintenanceApproval: approval },
         });
+        if (approval) await recordAudit(tx, { ...auditContext(req, res), action: 'reservation.maintenance_approve', targetType: 'reservation', targetId: id, metadata: approval });
         return loadReservation(tx, auth, id);
       });
       res.json({ reservation: toDto(row) });
@@ -556,6 +575,9 @@ export function reservationsRouter(db: Db): Router {
         if (before.status !== 'cancelled' && before.status !== 'no_show') throw new AppError(409, 'reservation_open', 'The reservation is not cancelled');
         const ended = await tx.query<{ ended: boolean }>('SELECT $1::timestamptz <= now() AS ended', [before.end_at]);
         if (ended.rows[0]!.ended) throw new AppError(409, 'reservation_past', 'The reservation dates are past');
+        const vehicle = await loadScoped(tx, auth, before.vehicle_id, true);
+        // The manager's explicit reopen action and reason are a fresh approval.
+        const approval = await maintenanceApproval(tx, auth, vehicle, before.start_at, before.end_at, true, reason);
         await tx.query(`UPDATE reservations SET status = 'confirmed', cancel_reason = NULL, updated_at = now() WHERE id = $1`, [id]);
         await tx.query(`INSERT INTO reservation_events (reservation_id, event, reason, actor_user_id) VALUES ($1, 'reopened', $2, $3)`, [
           id,

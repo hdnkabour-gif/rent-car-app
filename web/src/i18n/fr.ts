@@ -1293,6 +1293,12 @@ export const fr = {
   'agenda.insurance': 'Assurance',
   'agenda.inspection': 'Visite technique',
   'agenda.registration': 'Carte grise',
+  'res.maintenanceApproval': "Véhicule en maintenance : réservation future sur accord du gérant. Livraison interdite avant contrôle et disponibilité.",
+  'res.maintenanceReason': "Motif de l’autorisation",
+  'res.maintenanceConfirm': "Je confirme cette réservation future malgré la maintenance",
+  'res.error.maintenance_approval_required': "Accord du gérant requis.",
+  'res.error.maintenance_confirmation_required': "Confirmez l’avertissement et indiquez un motif.",
+  'res.error.maintenance_future_only': "Seule une réservation future est autorisée pendant la maintenance.",
 };
 
 export type MessageKey = keyof typeof fr;

@@ -1295,4 +1295,10 @@ export const ar: Record<MessageKey, string> = {
   'agenda.insurance': 'التأمين',
   'agenda.inspection': 'الفحص التقني',
   'agenda.registration': 'البطاقة الرمادية',
+  'res.maintenanceApproval': "السيارة في الصيانة: الحجز المستقبلي يتطلب موافقة المدير. التسليم ممنوع حتى الفحص والجاهزية.",
+  'res.maintenanceReason': "سبب الموافقة",
+  'res.maintenanceConfirm': "أؤكد الحجز المستقبلي رغم الصيانة",
+  'res.error.maintenance_approval_required': "موافقة المدير مطلوبة.",
+  'res.error.maintenance_confirmation_required': "أكد التحذير وأدخل السبب.",
+  'res.error.maintenance_future_only': "لا يسمح أثناء الصيانة إلا بالحجز المستقبلي.",
 };

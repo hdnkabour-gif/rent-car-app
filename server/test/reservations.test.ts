@@ -148,8 +148,23 @@ describe('reservations', () => {
     expect(q.body).toMatchObject({ days: 3, totalCents: 90000, available: true });
     expect(q.body.warnings.sort()).toEqual(['customer_licence_expires', 'vehicle_not_ready']);
     expect((await ctx.pool.query('SELECT count(*)::int AS n FROM reservations')).rows[0].n).toBe(0); // quote saves nothing
-    const res = await book(employee, { customerId: expiring }).expect(201);
+    expect(q.body.requiresMaintenanceApproval).toBe(true);
+    await book(employee, { customerId: expiring, maintenanceApproved: true, maintenanceReason: 'Fake approval' }).expect(403);
+    await book(manager, { customerId: expiring }).expect(400);
+    await book(manager, { customerId: expiring, start: at(-1), end: at(8), maintenanceApproved: true, maintenanceReason: 'Too early' }).expect(409);
+    expect((await ctx.pool.query('SELECT count(*)::int AS n FROM reservations')).rows[0].n).toBe(0);
+    const res = await book(manager, { customerId: expiring, maintenanceApproved: true, maintenanceReason: 'Garage confirmed estimate' }).expect(201);
     expect(res.body.warnings.sort()).toEqual(['customer_licence_expires', 'vehicle_not_ready']);
+    expect(await auditRows(ctx.pool, 'reservation.maintenance_approve')).toHaveLength(1);
+    const rid = res.body.reservation.id;
+    const edit = { customerId: expiring, vehicleId: car, start: at(6), end: at(9), maintenanceApproved: true, maintenanceReason: 'New dates' };
+    await employee.put(`/api/reservations/${rid}`).set(CSRF).send(edit).expect(403);
+    await manager.put(`/api/reservations/${rid}`).set(CSRF).send(edit).expect(200);
+    await manager.post(`/api/reservations/${rid}/cancel`).set(CSRF).send({ reason: 'Cancelled' }).expect(200);
+    await employee.post(`/api/reservations/${rid}/reopen`).set(CSRF).send({ reason: 'Reopen' }).expect(403);
+    await manager.post(`/api/reservations/${rid}/reopen`).set(CSRF).send({ reason: 'Manager confirms future maintenance booking' }).expect(200);
+    expect(await auditRows(ctx.pool, 'reservation.maintenance_approve')).toHaveLength(3);
+    expect((await ctx.pool.query('SELECT status FROM vehicles WHERE id=$1',[car])).rows[0].status).toBe('maintenance');
   });
 
   it('validates dates: return after pickup, not entirely in the past', async () => {
