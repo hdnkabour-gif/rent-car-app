@@ -366,3 +366,21 @@ it('AUDIT RC-expense same operation retry must not post twice', async () => {
   expect(audit).toHaveLength(1);
   expect(cash.netCashMovementCents).toBe(-10000);
 });
+
+it('AUDIT expense key lookup, conflict, cross-branch and actor scope, distinct equal expenses',async()=>{
+  const key=randomUUID(),body={branchId:cas,category:'fuel',amountCents:10000,method:'cash',supplier:'TEST station'};
+  const send=(id:string,b=body,agent=employee)=>agent.post('/api/cash/expenses').set(CSRF).set('Idempotency-Key',id).send(b);
+  await employee.post('/api/cash/expenses').set(CSRF).send(body).expect(400);
+  const first=(await send(key).expect(201)).body;
+  expect((await send(key).expect(200)).body).toMatchObject({id:first.id,replayed:true});
+  await send(key,{...body,amountCents:20000}).expect(409);
+  await send(key,{...body,branchId:rak}).expect(403);
+  await send(key,body,manager).expect(409);
+  const endpoint='/api/cash/expenses/operations/'+key+'?branchId='+cas;
+  expect((await employee.get(endpoint).expect(200)).body).toEqual({id:first.id,operationId:key});
+  await manager.get(endpoint).expect(404);
+  await employee.get('/api/cash/expenses/operations/'+key+'?branchId='+rak).expect(403);
+  await send(randomUUID()).expect(201);
+  expect((await ctx.pool.query("SELECT count(*)::int n,sum(amount_cents)::int total FROM expenses WHERE branch_id=$1",[cas])).rows[0]).toEqual({n:2,total:20000});
+  expect(await auditRows(ctx.pool,'expense.create')).toHaveLength(2);
+});

@@ -223,3 +223,27 @@ describe('home screen, vehicle first', () => {
     expect(screen.queryByRole('article', { name: /Renault Clio/ })).toBeNull();
   });
 });
+
+it('AUDIT expense recovery acknowledges committed operation after a lost response without a second POST',async()=>{
+  sessionStorage.clear();
+  let key:string|undefined;
+  const m=mockFetch(me(['cash.read','expenses.record'],'employee'),(url,init)=>{
+    if(url==='/api/cash/expenses'&&init.method==='POST'){
+      key=new Headers(init.headers).get('Idempotency-Key')??undefined;
+      return Promise.reject(new Error('lost response'));
+    }
+    if(url.startsWith('/api/cash/expenses/operations/'))return json(200,{id:'saved-expense',operationId:key});
+    return undefined;
+  });
+  const user=userEvent.setup();renderAt('/cash');
+  const form=await screen.findByRole('form',{name:'Ajouter une dépense'});
+  await user.type(within(form).getByLabelText('Montant (MAD)'),'100');
+  await user.click(within(form).getByRole('button',{name:'Ajouter une dépense'}));
+  expect(await screen.findByText('La dépense précédente est déjà enregistrée. Ne la saisissez pas deux fois.')).toBeTruthy();
+  expect(key).toMatch(/^[0-9a-f-]{36}$/);
+  expect(calls(m,'POST','/api/cash/expenses')).toHaveLength(1);
+  await user.click(screen.getByRole('button',{name:'Compris, retour aux paiements'}));
+  expect(await screen.findByRole('form',{name:'Ajouter une dépense'})).toBeTruthy();
+  expect(calls(m,'POST','/api/cash/expenses')).toHaveLength(1);
+  sessionStorage.clear();
+});
