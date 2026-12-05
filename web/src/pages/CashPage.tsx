@@ -114,7 +114,7 @@ function Cash({ branches }: { branches: Branch[] }) {
             <strong className="cash-big">{m(day.data.expectedCashCents)}</strong>
             <span className="small muted">{t('cash.openingExpectedHint')}</span>
             <span>{t('cash.opening')}: {day.data.openingCashCents == null ? t('cash.openingMissing') : m(day.data.openingCashCents)}</span>
-            <span>{t('cash.netMovements')}: {m(day.data.netCashMovementCents ?? day.data.expectedCashCents)}</span>
+            {day.data.netCashMovementCents !== undefined && <span>{t('cash.netMovements')}: {m(day.data.netCashMovementCents)}</span>}
             {day.data.opening && <span className="small muted">{day.data.opening.by} · {formatDateTime(day.data.opening.at)} · {day.data.opening.reason}</span>}
           </div>
           {!day.data.closing && day.data.openingCashCents == null && date === todayCasa() && me?.user.role === 'manager' && can('cash.close') && <OpeningCard key={`${branchId}:${date}`} branchId={branchId} date={date} onDone={() => reloadAll(t('common.saved'))} />}

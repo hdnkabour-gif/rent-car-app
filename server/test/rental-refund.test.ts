@@ -86,6 +86,17 @@ afterAll(async () => {
 });
 
 describe('RC-03 partial rental refund after a paid late fee is waived', () => {
+  it('RC17 opening cash stays outside rental refunds, deposit and accountant exports', async () => {
+    await manager.post('/api/cash/open').set(CSRF).send({branchId:cas,date:today(),amountCents:20000,reason:'TEST physical opening'}).expect(201);
+    const {k,receipt}=await paidLateFee('TEST-OPEN-FLOAT');
+    await manager.post(`/api/contracts/${k.id}/late-fee`).set(CSRF).send({decision:'waive',reason:'TEST'}).expect(200);
+    await refund(manager,k.id,receipt.id,{amountCents:2000,method:'cash',reason:'TEST refund'}).expect(201);
+    const day=(await manager.get(`/api/cash/day?branchId=${cas}`).expect(200)).body;
+    expect(day).toMatchObject({openingCashCents:20000,netCashMovementCents:60000,expectedCashCents:80000,totals:{rental:{cash:10000},depositIn:{cash:50000}}});
+    const report=(await manager.get(`/api/reports/summary?from=${today()}&to=${today()}`).expect(200)).body;
+    expect(report.income).toMatchObject({rentalCents:10000,totalCents:10000});
+    expect(sumBy(await paymentsCsv(),'Location')).toBe(10000);
+  });
   it('refunds exactly the overpaid 20.00 as one entry linked to the receipt; deposit untouched; audited', async () => {
     const { k, receipt } = await paidLateFee('TEST-01-A');
     await manager.post(`/api/contracts/${k.id}/late-fee`).set(CSRF).send({ decision: 'waive', reason: 'TEST geste commercial' }).expect(200);

@@ -113,6 +113,23 @@ describe('money and dates (unit)', () => {
 });
 
 describe('reservation screens', () => {
+  it('RC19 manager confirms maintenance warning explicitly before saving', async () => {
+    const m=mockFetch(managerMe,(url,init)=>{
+      if(url.startsWith('/api/reservations/availability'))return json(200,{items:[{...vehicles[0],status:'maintenance'}]});
+      if(url.startsWith('/api/reservations/quote'))return json(200,{days:3,listDailyCents:30000,dailyCents:30000,totalCents:90000,depositCents:300000,priceChanged:false,warnings:['vehicle_not_ready'],conflicts:[],available:true,requiresMaintenanceApproval:true});
+      if(url==='/api/reservations'&&init.method==='POST')return json(201,{reservation,warnings:[]});
+      return undefined;
+    });
+    const user=userEvent.setup();renderAt(`/reservations/new?customerId=${CID}&vehicleId=${V1}&start=2030-01-10T10%3A00&end=2030-01-13T10%3A00`);
+    const reason=await screen.findByLabelText('Motif de l’autorisation');
+    const save=screen.getByRole('button',{name:'Enregistrer la réservation'}) as HTMLButtonElement;
+    expect(save.disabled).toBe(true);
+    await user.type(reason,'TEST garage');
+    await user.click(screen.getByRole('checkbox',{name:'Je confirme cette réservation future malgré la maintenance'}));
+    await user.click(save);
+    const [post]=calls(m,'POST','/api/reservations').filter(([u])=>u==='/api/reservations');
+    expect(JSON.parse(String(post![1]!.body))).toMatchObject({maintenanceApproved:true,maintenanceReason:'TEST garage'});
+  });
   it('list: reference, customer, status in words and total; home shows today’s departures and returns', async () => {
     mockFetch(employeeMe);
     renderAt('/reservations');
