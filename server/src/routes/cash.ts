@@ -268,10 +268,11 @@ export function cashRouter(db: Db, config: AppConfig, storage: FileStorage): Rou
       SELECT id,business_date,counted_cash_cents,expected_cash_cents,difference_cents,closed_at,closed_by,balance_known FROM cash_closings WHERE branch_id=$1 AND business_date<=$2::date ORDER BY business_date DESC LIMIT 1
     ), anchor AS (SELECT max(business_date) AS business_date FROM cash_openings WHERE branch_id=$1 AND business_date<=$2::date),
     basis AS (SELECT COALESCE((SELECT cadence FROM setting),'daily') AS cadence,
-      GREATEST((SELECT business_date FROM anchor),(SELECT business_date FROM last_count WHERE balance_known IS TRUE),(SELECT business_date FROM setting)) AS since)
+      COALESCE(GREATEST((SELECT business_date FROM anchor),(SELECT business_date FROM last_count)),(SELECT business_date FROM setting)) AS since)
     SELECT cadence, CASE cadence WHEN 'daily' THEN (since+1)::text WHEN 'weekly' THEN (since+7)::text WHEN 'monthly' THEN (since+interval '1 month')::date::text ELSE NULL END AS due,
-      (SELECT row_to_json(c) FROM last_count c) AS last_count FROM basis`,[branchId,date]);
-    return { cadence:v.cadence, nextReviewDate:v.due, reviewDue:v.cadence!=='manual' && (!v.due || v.due<=date), lastCount:v.last_count ? { date:v.last_count.business_date, countedCashCents:Number(v.last_count.counted_cash_cents), expectedCashCents:Number(v.last_count.expected_cash_cents), differenceCents:Number(v.last_count.difference_cents), balanceKnown:v.last_count.balance_known===true, at:v.last_count.closed_at } : null };
+      (SELECT row_to_json(c) FROM last_count c) AS last_count,
+      EXISTS(SELECT 1 FROM cash_adjustments a JOIN last_count c ON a.closing_id=c.id) AS adjusted FROM basis`,[branchId,date]);
+    return { cadence:v.cadence, nextReviewDate:v.due, reviewDue:v.cadence!=='manual' && (!v.due || v.due<=date), lastCount:v.last_count ? { id:v.last_count.id, adjusted:v.adjusted, date:v.last_count.business_date, countedCashCents:Number(v.last_count.counted_cash_cents), expectedCashCents:Number(v.last_count.expected_cash_cents), differenceCents:Number(v.last_count.difference_cents), balanceKnown:v.last_count.balance_known===true, at:v.last_count.closed_at } : null };
   };
 
   r.put('/review-settings',requirePermission(db,'cash.close'),async(req,res)=>{
@@ -309,6 +310,8 @@ export function cashRouter(db: Db, config: AppConfig, storage: FileStorage): Rou
     if (b.date !== (await today())) throw new AppError(400, 'validation_failed', 'Only the current business day can be opened');
     await withTransaction(db, async (tx) => {
       await lockCash(tx,b.branchId);
+      const current=(await tx.query<{d:string}>(`SELECT (clock_timestamp() AT TIME ZONE '${TZ}')::date::text AS d`)).rows[0]!.d;
+      if (b.date!==current) throw new AppError(400,'validation_failed','Only the current business day can be opened');
       if ((await tx.query('SELECT 1 FROM cash_closings WHERE branch_id = $1 AND business_date = $2', [b.branchId, b.date])).rowCount) throw new AppError(409, 'already_closed', 'This day is already closed');
       if ((await tx.query('SELECT 1 FROM cash_openings WHERE branch_id = $1', [b.branchId])).rowCount) throw new AppError(409, 'already_opened', 'Opening cash already recorded');
       await tx.query('INSERT INTO cash_openings (branch_id, business_date, amount_cents, reason, opened_by) VALUES ($1,$2,$3,$4,$5)', [b.branchId,b.date,b.amountCents,b.reason,auth.user.id]);
@@ -327,17 +330,21 @@ export function cashRouter(db: Db, config: AppConfig, storage: FileStorage): Rou
     if((b.kind==='variance')!==Boolean(b.closingId)||(b.kind==='deposit'&&b.signedCents<0)||(b.kind==='withdrawal'&&b.signedCents>0))throw new AppError(400,'validation_failed','Invalid adjustment');
     await withTransaction(db,async tx=>{
       await lockCash(tx,b.branchId);
+      // Also serialise reuse of an id across branches without leaking another branch's data.
+      await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))',[`cash-adjustment:${b.id}`]);
       const date=(await tx.query<{d:string}>(`SELECT (clock_timestamp() AT TIME ZONE '${TZ}')::date::text AS d`)).rows[0]!.d;
       const existing=(await tx.query('SELECT * FROM cash_adjustments WHERE id=$1',[b.id])).rows[0];
       if(existing){if(existing.branch_id!==b.branchId||existing.kind!==b.kind||Number(existing.signed_cents)!==b.signedCents||existing.reason!==b.reason||existing.closing_id!==(b.closingId??null))throw new AppError(409,'adjustment_conflict','Adjustment id already used');return;}
       const day=await dayTotals(tx,b.branchId,date);
       if(!day.balanceKnown)throw new AppError(409,'cash_opening_unknown','Record a verified initial opening before cash adjustments');
       if(b.kind==='variance'){
-        const closing=(await tx.query('SELECT id,difference_cents,balance_known FROM cash_closings WHERE id=$1 AND branch_id=$2',[b.closingId,b.branchId])).rows[0];
+        const closing=(await tx.query('SELECT id,business_date::text AS date,expected_cash_cents,difference_cents,balance_known FROM cash_closings WHERE id=$1 AND branch_id=$2',[b.closingId,b.branchId])).rows[0];
         if(!closing||closing.balance_known!==true||Number(closing.difference_cents)!==b.signedCents)throw new AppError(409,'invalid_variance','Select a verified count with matching difference');
         if((await tx.query('SELECT 1 FROM cash_adjustments WHERE closing_id=$1',[b.closingId])).rowCount)throw new AppError(409,'already_adjusted','This count was already adjusted');
         const latest=(await tx.query('SELECT id FROM cash_closings WHERE branch_id=$1 ORDER BY business_date DESC LIMIT 1',[b.branchId])).rows[0];
         if(latest?.id!==closing.id)throw new AppError(409,'stale_variance','Use the latest count');
+        const original=await dayTotals(tx,b.branchId,closing.date);
+        if(original.expectedCashCents!==Number(closing.expected_cash_cents))throw new AppError(409,'stale_variance','Movements since count changed the difference; verify again');
       }
       await tx.query('INSERT INTO cash_adjustments (id,branch_id,business_date,kind,signed_cents,reason,closing_id,created_by) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)',[b.id,b.branchId,date,b.kind,b.signedCents,b.reason,b.closingId??null,auth.user.id]);
       await recordAudit(tx,{...auditContext(req,res),action:'cash.adjustment',targetType:'branch',targetId:b.branchId,metadata:{id:b.id,kind:b.kind,signedCents:b.signedCents,reason:b.reason,closingId:b.closingId??null}});

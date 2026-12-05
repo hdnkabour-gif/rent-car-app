@@ -12,6 +12,9 @@ CREATE TRIGGER cash_review_settings_append_only BEFORE UPDATE OR DELETE ON cash_
 CREATE TRIGGER cash_review_settings_no_truncate BEFORE TRUNCATE ON cash_review_settings FOR EACH STATEMENT EXECUTE FUNCTION forbid_delete();
 -- A prior closing without an explicit starting balance is not evidence of a known continuous balance.
 ALTER TABLE cash_closings ADD COLUMN balance_known boolean;
+-- A carried ledger balance can be negative (unexplained shortfall), unlike a physical opening count.
+ALTER TABLE cash_closings DROP CONSTRAINT cash_closings_opening_cash_cents_check;
+ALTER TABLE cash_closings ADD CONSTRAINT cash_closings_opening_safe CHECK (opening_cash_cents BETWEEN -9007199254740991 AND 9007199254740991);
 -- Cash-only adjustments: never payment, deposit liability, income or expense.
 CREATE TABLE cash_adjustments (
   id uuid PRIMARY KEY,
