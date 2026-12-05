@@ -1,0 +1,42 @@
+import assert from 'node:assert/strict';
+import {appendFileSync} from 'node:fs';
+import {randomUUID} from 'node:crypto';
+import {createRequire} from 'node:module';
+import pg from 'pg';
+import request from 'supertest';
+import {pino} from 'pino';
+import {createApp} from '../server/dist/src/app.js';
+import {loadConfig} from '../server/dist/src/config.js';
+import {migrate} from '../server/dist/src/db/migrate.js';
+import {hashPassword} from '../server/dist/src/auth/password.js';
+const require=createRequire(import.meta.url);const {chromium}=require('playwright');
+const url=process.env.UAT_DATABASE_URL;assert.match(url||'',/^postgresql:\/\/agent@127\.0\.0\.1:55432\/uat_fleetora_/);
+const config=loadConfig({NODE_ENV:'test',DATABASE_URL:url,APP_ORIGINS:'http://127.0.0.1:3310',STORAGE_DIR:process.env.UAT_STORAGE_DIR,LOG_LEVEL:'silent',WEB_DIST_DIR:'web/dist'});
+const pool=new pg.Pool({connectionString:url});let server,browser;
+const evidence=process.env.UAT_EVIDENCE_FILE || 'commercial-uat/evidence/browser-20261204.jsonl';
+try{
+ if(process.env.UAT_FRESH_DATABASE==='1') await migrate(pool);
+ const password=randomUUID()+'Aa9!',email='browser@commercial-uat.test';await pool.query('INSERT INTO users(email,full_name,role_code,password_hash,is_active) VALUES($1,$2,$3,$4,true) ON CONFLICT(email) DO UPDATE SET password_hash=EXCLUDED.password_hash',[email,'TEST Browser Manager','manager',await hashPassword(password,{log2N:12})]);
+ const app=createApp({config,db:pool,logger:pino({level:'silent'})});server=app.listen(3310,'127.0.0.1');await new Promise(resolve=>server.on('listening',resolve));
+ browser=await chromium.launch({executablePath:process.env.UAT_CHROMIUM || undefined,headless:true,args:['--no-sandbox','--disable-dev-shm-usage']});const page=await browser.newPage({viewport:{width:1440,height:1000}});const errors=[];page.on('pageerror',e=>errors.push(e.message));
+ await page.route('**/*',route=>new URL(route.request().url()).hostname==='127.0.0.1'?route.continue():route.abort());
+ await page.goto('http://127.0.0.1:3310/login');await page.locator('input[name=email]').fill(email);await page.locator('input[name=password]').fill(password);await page.locator('button[type=submit]').click();await page.locator('input[name=password]').waitFor({state:'detached'});await page.locator('main').waitFor();
+
+ const api=request.agent(app),csrf={'X-Requested-With':'fleetora'};await api.post('/api/auth/login').set(csrf).send({email,password}).expect(200);
+ const branch=(await api.post('/api/branches').set(csrf).send({code:'UI',name:'TEST Browser Branch',city:'Casablanca'}).expect(201)).body.id;
+ const car=async(plate,model)=>(await api.post('/api/vehicles').set(csrf).send({branchId:branch,plate,make:'Dacia',model,fuelType:'diesel',transmission:'manual',mileageKm:10000,dailyRateCents:30000,depositCents:200000}).expect(201)).body.id;
+ const first=await car('99991-أ-1','Logan'),second=await car('99992-ب-1','Sandero');
+ await api.post('/api/vehicles').set(csrf).send({branchId:branch,plate:'99991-أ-1',make:'Dacia',model:'Logan',fuelType:'diesel',transmission:'manual',mileageKm:10000}).expect(409);
+ await page.goto('http://127.0.0.1:3310/vehicles');await page.locator('.jmr-splash').waitFor({state:'hidden',timeout:20000});
+ const cards=page.locator('.vehicle-card');await page.locator(`a[href="/vehicles/${first}"]`).waitFor();await page.locator(`a[href="/vehicles/${second}"]`).waitFor();
+ const search=page.getByRole('searchbox');await search.fill('99991');await search.press('Enter');
+ await page.waitForFunction(()=>document.querySelectorAll('.vehicle-card').length===1);assert.equal(await cards.first().getAttribute('href'),'/vehicles/'+first);
+ await search.fill('Sandero');await search.press('Enter');
+ await page.waitForFunction(id=>document.querySelector('.vehicle-card')?.getAttribute('href')==='/vehicles/'+id,second);
+ await search.fill('');await page.waitForFunction(()=>document.querySelectorAll('.vehicle-card').length===2);
+ await page.setViewportSize({width:390,height:900});await search.fill('99991');await search.press('Enter');await page.waitForFunction(()=>document.querySelectorAll('.vehicle-card').length===1);
+ assert.equal(await cards.first().getAttribute('href'),'/vehicles/'+first);const layout=await page.evaluate(()=>({w:innerWidth,scroll:document.documentElement.scrollWidth}));assert.ok(layout.scroll<=layout.w+1);
+ await page.screenshot({path:process.env.UAT_ARTIFACT_DIR+'/vehicle-search-mobile.png',fullPage:true});
+ const rec={id:'RC02-vehicle-search-browser',status:'PASS',evidence:{duplicate409:true,plateSearch:true,modelSearch:true,clearSearch:true,mobile:layout}};appendFileSync(evidence,JSON.stringify(rec)+'\n');console.log(JSON.stringify(rec));
+ assert.equal(errors.length,0);
+}catch(e){const result={id:'RC02-vehicle-search-browser',status:'FAIL',at:new Date().toISOString(),error:e.message};appendFileSync(evidence,JSON.stringify(result)+'\n');console.log(JSON.stringify(result));process.exitCode=1;}finally{await browser?.close();if(server)await new Promise(resolve=>server.close(resolve));await pool.end();}
