@@ -1,0 +1,2 @@
+RC06 initial failure: fixture supplied a document label absent from the configured template. Corrected to Carte grise on a new synthetic branch; dedicated checkout and normal return both passed. Historical failure preserved. No application changes.
+Browser smoke evidence from GitHub Actions run 47522354686, job145681288141 at SHA85e23012e6a8a46b658c93c68d7e8a2086192b40. Three viewport/language results; full business UI and printing remain incomplete.

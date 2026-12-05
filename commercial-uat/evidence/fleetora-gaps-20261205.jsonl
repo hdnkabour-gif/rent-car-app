@@ -1,0 +1,3 @@
+{"id":"RC-06-dedicated-checkout","status":"FAIL","scope":"API","at":"2026-12-05T13:04:44.774Z","error":"expected 201 \"Created\", got 400 \"Bad Request\""}
+{"id":"RC-06-dedicated-checkout","status":"PASS","scope":"API","at":"2026-12-05T13:05:01.129Z","evidence":{"uniqueReference":true,"contractCount":1,"duplicateCheckout":409,"vehicleStatus":"rented","kmOut":10000,"fuelEighths":8,"photos":"NOT RUN"}}
+{"id":"RC-12-normal-return","status":"PASS","scope":"API","at":"2026-12-05T13:05:01.171Z","evidence":{"drivenKm":300,"normalReturn":true,"totalCents":90000,"vehicleStatus":"inspection_pending"}}
