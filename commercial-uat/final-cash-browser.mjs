@@ -33,9 +33,9 @@ try {
  assert.equal(k.totalCents,120000);
  server=app.listen(3310,'127.0.0.1');await new Promise(resolve=>server.on('listening',resolve));
  browser=await chromium.launch({headless:true});
- const date=new Intl.DateTimeFormat('en-CA',{timeZone:'Africa/Casablanca'}).format(new Date());
- await api.post('/api/cash/open').set(csrf).send({branchId:branch,date,amountCents:20000,reason:'TEST opening'}).expect(201);
- await api.post('/api/cash/close').set(csrf).send({branchId:branch,date,countedCashCents:19000,notes:'TEST first count'}).expect(201);
+ const businessDate=new Intl.DateTimeFormat('en-CA',{timeZone:'Africa/Casablanca'}).format(new Date());
+ await api.post('/api/cash/open').set(csrf).send({branchId:branch,date:businessDate,amountCents:20000,reason:'TEST opening'}).expect(201);
+ await api.post('/api/cash/close').set(csrf).send({branchId:branch,date:businessDate,countedCashCents:19000,notes:'TEST first count'}).expect(201);
  await api.post('/api/cash/expenses').set(csrf).set('Idempotency-Key',randomUUID()).send({branchId:branch,category:'parking',amountCents:5000,method:'cash'}).expect(201);
  const before=(await api.get('/api/cash/day?branchId='+branch).expect(200)).body;
  assert.equal(before.expectedCashCents,15000);assert.equal(before.closing.changedSince,true);
