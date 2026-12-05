@@ -128,21 +128,36 @@ describe('expenses', () => {
 });
 
 describe('cash closing', () => {
-  it('BOUNDARY count shortage: cash lock must serialize expense writes with a physical settlement', async () => {
+  // Observe an actual PostgreSQL lock waiter, not just a slow HTTP response.
+  it.each(['expense','payment','maintenance','expense reversal','other branch'] as const)(
+    'BOUNDARY cash lock serializes %s writes with a physical settlement', async (kind) => {
+    const key = randomUUID();
+    const expense = {branchId:cas,category:'parking',amountCents:5000,method:'cash'};
+    const contract = kind==='payment' ? await openContract() : undefined;
+    const original = kind==='expense reversal'
+      ? (await employee.post('/api/cash/expenses').set(CSRF).set('Idempotency-Key',randomUUID()).send(expense).expect(201)).body.id
+      : undefined;
     const holder = await ctx.pool.connect();
     let pending: Promise<void> | undefined;
     let status: number | undefined;
     let requestError: unknown;
     let finished = false;
     let waiting = false;
+    let finishedBeforeUnlock = false;
     try {
       await holder.query('BEGIN');
       const pid = (await holder.query('SELECT pg_backend_pid() AS pid')).rows[0].pid;
       await holder.query('SELECT pg_advisory_xact_lock(hashtext($1))', ['cash-continuity:' + cas]);
-      pending = employee.post('/api/cash/expenses').set(CSRF)
-        .set('Idempotency-Key', randomUUID())
-        .send({branchId:cas,category:'parking',amountCents:5000,method:'cash'})
-        .then(r => {status = r.status; finished = true;}, e => {requestError=e; finished=true;});
+      const request = kind==='payment'
+        ? employee.post('/api/contracts/'+contract!.id+'/payments').set(CSRF).set('Idempotency-Key',key).send({kind:'rental',method:'cash',amountCents:30000})
+        : kind==='maintenance'
+          ? manager.post('/api/maintenance/vehicles/'+car+'/records').set(CSRF).set('Idempotency-Key',key).send({item:'oil_change',doneOn:today(),km:1500,costCents:5000,paidWith:'cash'})
+          : kind==='expense reversal'
+            ? manager.post('/api/cash/expenses/'+original+'/reverse').set(CSRF).send({reason:'TEST correction'})
+            : kind==='other branch'
+              ? manager.post('/api/cash/expenses').set(CSRF).set('Idempotency-Key',key).send({...expense,branchId:rak})
+              : employee.post('/api/cash/expenses').set(CSRF).set('Idempotency-Key',key).send(expense);
+      pending = request.then(r => {status = r.status; finished = true;}, e => {requestError=e; finished=true;});
       for (let i=0; i<50; i++) {
         const locks = await ctx.pool.query(`SELECT 1 FROM pg_locks h JOIN pg_locks w
           ON h.locktype=w.locktype AND h.database=w.database AND h.classid=w.classid
@@ -152,7 +167,8 @@ describe('cash closing', () => {
         if (finished) break;
         await new Promise(resolve => setTimeout(resolve,100));
       }
-      console.log('CASH-LOCK-BOUNDARY',JSON.stringify({finishedBeforeUnlock:finished,lockWaitSeen:waiting,statusBeforeUnlock:status}));
+      finishedBeforeUnlock = finished;
+      console.log('CASH-LOCK-BOUNDARY',JSON.stringify({kind,finishedBeforeUnlock,lockWaitSeen:waiting,statusBeforeUnlock:status}));
     } finally {
       await holder.query('ROLLBACK');
       holder.release();
@@ -160,9 +176,8 @@ describe('cash closing', () => {
     }
     if (requestError) throw requestError;
     expect(status).toBe(201);
-    expect((await ctx.pool.query('SELECT count(*)::int n FROM expenses WHERE branch_id=$1',[cas])).rows[0].n).toBe(1);
-    // A timeout alone is not evidence of serialization: observe the actual lock wait.
-    expect(waiting).toBe(true);
+    expect(waiting).toBe(kind!=='other branch');
+    expect(finishedBeforeUnlock).toBe(kind==='other branch');
   },15000);
 
   it('BOUNDARY prior count shortage after ordinary expense keeps operations running but defers variance approval',async()=>{

@@ -1,7 +1,7 @@
-name: Independent financial boundary audit
+name: Isolated cash ledger lock review
 on:
   push:
-    branches: ['astra/commercial-boundary-audit-20261205']
+    branches: ['astra/cash-ledger-lock-20261205']
     paths:
       - '.github/workflows/independent-commercial-audit.yml'
       - 'server/**'
@@ -21,7 +21,7 @@ jobs:
           POSTGRES_DB: fleetora_ci_dev
         ports: ['5432:5432']
         options: >-
-          --health-cmd "pg_isready -U fleetora_ci"
+          --health-cmd "pg_isready -U fleetora_ci -d fleetora_ci_dev"
           --health-interval 5s --health-timeout 5s --health-retries 20
     env:
       DATABASE_URL: postgres://fleetora_ci@localhost:5432/fleetora_ci_dev
@@ -38,5 +38,22 @@ jobs:
       - run: createdb -h localhost -U fleetora_ci fleetora_ci_test
       - name: Typecheck
         run: npm run typecheck
-      - name: New maintenance boundaries only
-        run: npm run test -w @fleetora/server -- test/slice5.test.ts -t 'BOUNDARY count shortage'
+      - name: Cash lock boundary and affected financial flows
+        run: npm run test -w @fleetora/server -- test/slice5.test.ts test/contracts.test.ts test/rental-refund.test.ts
+      - name: PostgreSQL 18 client for isolated restore
+        run: |
+          sudo install -d /usr/share/postgresql-common/pgdg
+          sudo curl -fsSL -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt noble-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list
+          sudo apt-get remove -y libpq-dev
+          sudo apt-get update && sudo apt-get install -y postgresql-client-18
+          echo /usr/lib/postgresql/18/bin >> "$GITHUB_PATH"
+      - name: Populated upgrades and isolated encrypted restore
+        run: |
+          npm run test -w @fleetora/server -- test/cash-upgrade.test.ts
+          npm run test -w @fleetora/server -- test/payment-upgrade.test.ts
+          npm run test -w @fleetora/server -- test/maintenance-upgrade.test.ts
+          npm run test -w @fleetora/server -- test/backup.test.ts
+      - name: Schema and migration checks
+        run: npm run test -w @fleetora/server -- test/migrate-safety.test.ts test/health.test.ts -t 'every migration|upgrading|records applied migrations'
+
