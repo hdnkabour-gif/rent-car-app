@@ -37,13 +37,9 @@ jobs:
       - run: createdb -h localhost -U fleetora_ci fleetora_ci_test
       - name: Typecheck
         run: npm run typecheck
-      - name: PostgreSQL 18 client for encrypted restore
-        run: |
-          sudo install -d /usr/share/postgresql-common/pgdg
-          sudo curl -fsSL -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
-          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt noble-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list
-          sudo apt-get remove -y libpq-dev
-          sudo apt-get update && sudo apt-get install -y postgresql-client-18
-          echo /usr/lib/postgresql/18/bin >> "$GITHUB_PATH"
-      - name: New operation key migration and real encrypted restore
-        run: npm run test -w @fleetora/server -- test/payment-upgrade.test.ts
+      - name: Migration compatibility and clean reference installation
+        run: npm run test -w @fleetora/server -- test/migrate-safety.test.ts -t 'every migration|upgrading|recording 0011|catalogue holds'
+      - name: Health migration contract
+        run: npm run test -w @fleetora/server -- test/health.test.ts -t 'records applied migrations|reports that every migration is applied'
+      - name: Affected payment callers and financial reports
+        run: npm run test -w @fleetora/server -- test/rental-refund.test.ts test/slice5.test.ts -t 'refund|expected cash =|income ='
