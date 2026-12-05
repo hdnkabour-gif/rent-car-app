@@ -1,0 +1,63 @@
+import assert from 'node:assert/strict';
+import {appendFileSync} from 'node:fs';
+import {randomUUID} from 'node:crypto';
+import {createRequire} from 'node:module';
+import pg from 'pg';
+import request from 'supertest';
+import {pino} from 'pino';
+import {createApp} from '../server/dist/src/app.js';
+import {loadConfig} from '../server/dist/src/config.js';
+import {migrate} from '../server/dist/src/db/migrate.js';
+import {hashPassword} from '../server/dist/src/auth/password.js';
+const require=createRequire(import.meta.url),{chromium}=require('playwright');
+const url=process.env.UAT_DATABASE_URL;assert.equal(url,'postgresql://agent@127.0.0.1:55432/uat_fleetora_cash_browser');
+const config=loadConfig({NODE_ENV:'test',DATABASE_URL:url,APP_ORIGINS:'http://127.0.0.1:3310',STORAGE_DIR:process.env.UAT_STORAGE_DIR,LOG_LEVEL:'silent',WEB_DIST_DIR:'web/dist'});
+const pool=new pg.Pool({connectionString:url});let server,browser;
+const dir=process.env.UAT_ARTIFACT_DIR, evidence=process.env.UAT_EVIDENCE_FILE;
+const record=r=>{const row={...r,at:new Date().toISOString()};appendFileSync(evidence,JSON.stringify(row)+'\n');console.log(JSON.stringify(row));};
+const csrf={'X-Requested-With':'fleetora'},origin='http://127.0.0.1:3310';
+try {
+ await migrate(pool);
+ const create=async(role)=>{const email=role+'@cash-browser.example.test',password=randomUUID()+'Aa9!';const row=(await pool.query('INSERT INTO users(email,full_name,role_code,password_hash) VALUES($1,$2,$3,$4) RETURNING id',[email,'TEST '+role,role,await hashPassword(password,{log2N:12})])).rows[0];return {id:row.id,email,password};};
+ const manager=await create('manager'),employee=await create('employee');
+ const app=createApp({config,db:pool,logger:pino({level:'silent'})});
+ const api=request.agent(app);await api.post('/api/auth/login').set(csrf).send({email:manager.email,password:manager.password}).expect(200);
+ const branch=(await api.post('/api/branches').set(csrf).send({code:'CA',name:'TEST Payment',city:'Casablanca'}).expect(201)).body.id;
+ await api.put('/api/users/'+employee.id+'/branches').set(csrf).send({branchIds:[branch]}).expect(204);
+ const car=(await api.post('/api/vehicles').set(csrf).send({branchId:branch,plate:'99991-أ-1',make:'Dacia',model:'Logan',fuelType:'diesel',transmission:'manual',mileageKm:1000,dailyRateCents:30000}).expect(201)).body.id;
+ await api.post('/api/vehicles/'+car+'/transitions').set(csrf).send({to:'available',expectedStatus:'inspection_pending',mileageKm:1000,fuelEighths:8,cleaned:true}).expect(200);
+ const customer=(await api.post('/api/customers').set(csrf).send({fullName:'TEST payment customer',phone:'0600000001',birthDate:'1990-01-01',licenceNumber:'TEST-LIC',licenceIssueDate:'2015-01-01'}).expect(201)).body.customer.id;
+ const date=(days,h)=>new Date(Date.now()+days*86400000).toISOString().slice(0,10)+'T'+h;
+ const reservation=(await api.post('/api/reservations').set(csrf).send({customerId:customer,vehicleId:car,start:date(0,'00:00'),end:date(3,'23:00')}).expect(201)).body.reservation.id;
+ const k=(await api.post('/api/contracts/checkout').set(csrf).send({reservationId:reservation,kmOut:1000,fuelOut:8,documentsOut:[]}).expect(201)).body.contract;
+ assert.equal(k.totalCents,120000);
+ server=app.listen(3310,'127.0.0.1');await new Promise(resolve=>server.on('listening',resolve));
+ browser=await chromium.launch({headless:true});
+ const page=await browser.newPage({viewport:{width:390,height:900}});
+ await page.route('**/*',route=>new URL(route.request().url()).hostname==='127.0.0.1'?route.continue():route.abort());
+ await page.goto(origin+'/login');await page.locator('input[name=email]').fill(employee.email);await page.locator('input[name=password]').fill(employee.password);await page.locator('button[type=submit]').click();await page.locator('input[name=password]').waitFor({state:'detached'});
+ await page.goto(origin+'/contracts/'+k.id);
+ const open=()=>page.getByRole('button',{name:'Encaisser un paiement',exact:true}).click();
+ const form=page.getByRole('form',{name:'Encaisser un paiement'});
+ const ids=[];let lose=true;
+ const ledger=async()=> (await pool.query("SELECT count(*)::int AS n,COALESCE(sum(amount_cents),0)::int AS total FROM payments WHERE contract_id=$1 AND kind='rental'",[k.id])).rows[0];
+ await page.route('**/api/contracts/'+k.id+'/payments',async route=>{
+   if(route.request().method()!=='POST')return route.continue();
+   const key=route.request().headers()['idempotency-key'];assert.ok(key);ids.push(key);
+   if(lose){lose=false;const res=await route.fetch();assert.equal(res.status(),201);await route.abort('failed');}
+   else await route.continue();
+ });
+ await open();await form.getByLabel('Montant (MAD)').fill('300');
+ await form.getByRole('button',{name:'Enregistrer'}).click();await page.getByText(/Une opération précédente est en attente/).waitFor();
+ assert.deepEqual(await ledger(),{n:1,total:30000});
+ const [retry]=await Promise.all([page.waitForResponse(r=>r.url().endsWith('/payments')&&r.request().method()==='POST'),form.getByRole('button',{name:'Enregistrer'}).click()]);
+ assert.equal(retry.status(),200);await form.waitFor({state:'detached'});assert.equal(ids[0],ids[1]);assert.deepEqual(await ledger(),{n:1,total:30000});
+ // Another legitimate 300 MAD, lost response; reload must show already recorded, not a new form.
+ lose=true;await open();await form.getByLabel('Montant (MAD)').fill('300');await form.getByRole('button',{name:'Enregistrer'}).click();await page.getByText(/Une opération précédente est en attente/).waitFor();
+ assert.notEqual(ids[2],ids[0]);assert.deepEqual(await ledger(),{n:2,total:60000});
+ await page.reload();await open();await page.getByText(/Le paiement précédent est déjà enregistré/).waitFor();
+ assert.equal(await form.count(),0);await page.screenshot({path:dir+'/receipt-recovered.png',fullPage:true});
+ await page.getByRole('button',{name:'Compris, retour aux paiements'}).click();
+ assert.equal(ids.length,3);assert.deepEqual(await ledger(),{n:2,total:60000});
+ record({id:'RC10-browser-lost-response',status:'PASS',scope:'real Chromium API and PostgreSQL',evidence:{firstRecorded:30000,retryHttp:200,sameKey:true,secondIndependent:30000,reloadRecovered:true,ledger:await ledger()}});
+}catch(e){record({id:'RC10-browser-lost-response',status:'FAIL',error:String(e.message).slice(0,600)});process.exitCode=1;}finally{await browser?.close();if(server)await new Promise(resolve=>server.close(resolve));await pool.end();}

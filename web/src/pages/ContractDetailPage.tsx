@@ -454,6 +454,7 @@ function PaymentForm({
   onDone: () => void;
 }) {
   const { t, lang } = useI18n();
+  const { me } = useAuth();
   const [amount, setAmount] = useState(max !== null && max > 0 ? String(max / 100) : '');
   const methods: PaymentMethod[] = kind === 'rental' ? ['cash', 'transfer'] : ['cash', 'cheque', 'card', 'transfer'];
   // Giving back or keeping a deposit uses the same instrument as received (cheque stays cheque).
@@ -462,24 +463,22 @@ function PaymentForm({
   const [reason, setReason] = useState('');
   // Persist only the operation UUID in this tab, never the payment details.
   // After a reload the ledger identifies a previously committed operation.
-  const storageKey = `fleetora:payment:${contractId}:${kind}`;
+  const storageKey = `fleetora:payment:${me?.user.id}:${contractId}:${kind}`;
   const [pendingId, setPendingId] = useState<string | null>(() => {
     try {
-      const id = sessionStorage.getItem(storageKey);
-      if (id && confirmedOperations.includes(id)) {
-        sessionStorage.removeItem(storageKey);
-        return null;
-      }
-      return id;
+      return sessionStorage.getItem(storageKey);
     } catch { return null; }
   });
   const pending = useRef(pendingId);
+  const submittedPayload = useRef<string | null>(null);
+  const recovered = pendingId !== null && confirmedOperations.includes(pendingId);
   const inFlight = useRef(false);
   const [uncertain, setUncertain] = useState(pendingId !== null);
   const [busy, setBusy] = useState(false);
   const clearOperation = () => {
     try { sessionStorage.removeItem(storageKey); } catch { /* retry UUID still lives in this form */ }
     pending.current = null;
+    submittedPayload.current = null;
     setPendingId(null);
     setUncertain(false);
   };
@@ -490,7 +489,7 @@ function PaymentForm({
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
-    if (inFlight.current || invalid) return;
+    if (inFlight.current || invalid || recovered) return;
     inFlight.current = true;
     setBusy(true);
     setError(null);
@@ -501,7 +500,15 @@ function PaymentForm({
       sessionStorage.setItem(storageKey, id);
       pending.current = id;
       setPendingId(id);
-      await api(`/contracts/${contractId}/payments`, { method: 'POST', operationId: id, body: { kind, method, amountCents: cents, reference: reference || null, reason: reason || null } });
+      const body = { kind, method, amountCents: cents, reference: reference.trim() || null, reason: reason.trim() || null };
+      const canonical = JSON.stringify(body);
+      if (submittedPayload.current !== null && submittedPayload.current !== canonical) {
+        setUncertain(true);
+        setError(t('k.paymentPending'));
+        return;
+      }
+      submittedPayload.current = canonical;
+      await api(`/contracts/${contractId}/payments`, { method: 'POST', operationId: id, body });
       clearOperation();
       onDone();
     } catch (err) {
@@ -509,12 +516,19 @@ function PaymentForm({
       // never silently turn a retry into a new receipt.
       if (err instanceof ApiError && err.status >= 400 && err.status < 500 && !wasPending && err.code !== 'payment_operation_conflict') clearOperation();
       else if (pending.current) setUncertain(true);
-      setError(contractErrorText(err, t));
+      setError(err instanceof ApiError && err.code === 'payment_operation_conflict' ? t('k.paymentConflict') : contractErrorText(err, t));
     } finally {
       inFlight.current = false;
       setBusy(false);
     }
   };
+  if (recovered) return (
+    <div className="transition-form">
+      <p className="alert alert-ok" role="status">{t('k.paymentRecovered')}</p>
+      <button type="button" className="btn btn-primary" onClick={() => { clearOperation(); onClose(); }}>{t('k.paymentAcknowledge')}</button>
+    </div>
+  );
+  const locked = busy || (uncertain && submittedPayload.current !== null);
   return (
     <form className="transition-form" onSubmit={submit} aria-label={title}>
       <h3>{title}</h3>
@@ -522,12 +536,12 @@ function PaymentForm({
       <div className="grid">
         <label className="field">
           <span>{t('k.amount')}</span>
-          <input inputMode="decimal" dir="ltr" value={amount} onChange={(e) => setAmount(e.target.value)} />
+          <input inputMode="decimal" dir="ltr" disabled={locked} value={amount} onChange={(e) => setAmount(e.target.value)} />
           {max !== null && <small className="hint">≤ {formatMoney(max, lang)}</small>}
         </label>
         <label className="field">
           <span>{t('k.paymentMethod')}</span>
-          <select value={method} onChange={(e) => setMethod(e.target.value as PaymentMethod)}>
+          <select disabled={locked} value={method} onChange={(e) => setMethod(e.target.value as PaymentMethod)}>
             {methods.map((m) => (
               <option key={m} value={m}>
                 {t(`k.method.${m}` as MessageKey)}
@@ -537,11 +551,11 @@ function PaymentForm({
         </label>
         <label className="field">
           <span>{t('k.reference')}</span>
-          <input value={reference} maxLength={80} onChange={(e) => setReference(e.target.value)} />
+          <input disabled={locked} value={reference} maxLength={80} onChange={(e) => setReference(e.target.value)} />
         </label>
         <label className="field">
           <span>{kind === 'deposit_kept' ? t('k.reasonRequired') : t('k.reason')}</span>
-          <input value={reason} maxLength={500} onChange={(e) => setReason(e.target.value)} />
+          <input disabled={locked} value={reason} maxLength={500} onChange={(e) => setReason(e.target.value)} />
         </label>
       </div>
       {error && (
