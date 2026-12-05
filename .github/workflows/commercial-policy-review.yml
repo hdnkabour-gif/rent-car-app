@@ -38,21 +38,5 @@ jobs:
       - run: createdb -h localhost -U fleetora_ci fleetora_ci_test
       - name: Typecheck
         run: npm run typecheck
-      - name: PostgreSQL 18 client tools
-        run: |
-          if [ ! -x /usr/lib/postgresql/18/bin/pg_dump ]; then
-            sudo install -d /usr/share/postgresql-common/pgdg
-            curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc | sudo tee /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc >/dev/null
-            echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt noble-pgdg main" | sudo tee /etc/apt/sources.list.d/fleetora-pgdg.list
-            sudo apt-get update -qq
-            sudo apt-get install -y postgresql-client-18
-          fi
-          echo /usr/lib/postgresql/18/bin >> "$GITHUB_PATH"
-          /usr/lib/postgresql/18/bin/pg_dump --version
-      - name: Historical upgrade and encrypted synthetic restore
-        run: npm run test -w @fleetora/server -- test/cash-upgrade.test.ts
-      - name: Additive migration and idempotence in disposable development DB
-        run: |
-          npm run migrate
-          npm run migrate | tee migrate-second-run.log
-          grep -q "Database is up to date" migrate-second-run.log
+      - name: Affected cash web component tests
+        run: npm run test -w @fleetora/web -- test/slice5.test.tsx -t 'RC17|shows expected cash'

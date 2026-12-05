@@ -5,6 +5,9 @@ on:
     paths:
       - '.github/workflows/cash-continuity-browser.yml'
       - 'commercial-uat/cash-continuity-browser.mjs'
+      - 'web/src/pages/CashPage.tsx'
+      - 'web/src/i18n/fr.ts'
+      - 'web/src/i18n/ar.ts'
 permissions:
   contents: read
 jobs:

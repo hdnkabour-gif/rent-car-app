@@ -126,7 +126,7 @@ function Cash({ branches }: { branches: Branch[] }) {
             {day.data.netAdjustmentsCents!==undefined&&<span>{t('cash.adjustments')}: {m(day.data.netAdjustmentsCents)}</span>}
             {day.data.opening && <span className="small muted">{day.data.opening.by} · {formatDateTime(day.data.opening.at)} · {day.data.opening.reason}</span>}
           </div>
-          {!day.data.closing && day.data.openingCashCents == null && date === todayCasa() && me?.user.role === 'manager' && can('cash.close') && <OpeningCard key={`${branchId}:${date}`} branchId={branchId} date={date} onDone={() => reloadAll(t('common.saved'))} />}
+          {!day.data.closing && day.data.balanceKnown !== true && day.data.openingCashCents == null && date === todayCasa() && me?.user.role === 'manager' && can('cash.close') && <OpeningCard key={`${branchId}:${date}`} branchId={branchId} date={date} onDone={() => reloadAll(t('common.saved'))} />}
           {day.data.review&&<ReviewCard key={`${branchId}:${date}:${day.data.review.cadence}`} branchId={branchId} review={day.data.review} canConfigure={me?.user.role==='manager'&&can('cash.close')&&date===todayCasa()} onDone={()=>reloadAll(t('common.saved'))}/>}
           {day.data.balanceKnown===true&&me?.user.role==='manager'&&can('cash.close')&&date===todayCasa()&&<AdjustmentCard key={branchId+date} branchId={branchId} review={day.data.review} onDone={()=>reloadAll(t('common.saved'))}/>}
           {Boolean(day.data.adjustments?.length)&&<div className="card"><h2>{t('cash.adjustments')}</h2><ul className="plain-list">{day.data.adjustments?.map(a=><li key={a.id}>{t(`cash.adjustment.${a.kind}` as MessageKey)} · {m(a.signedCents)} · {a.reason} · {a.by} · {formatDateTime(a.at)}</li>)}</ul></div>}
@@ -241,9 +241,11 @@ function OpeningCard({branchId,date,onDone}:{branchId:string;date:string;onDone:
   const [reason,setReason]=useState('');
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState<string|null>(null);
+  const [saved,setSaved]=useState(false);
   const cents=parseMoney(amount);
   const valid=cents!==null && Number.isSafeInteger(cents) && cents>=0 && cents<=10_000_000_000 && reason.trim().length>=3;
-  const submit=async(e:FormEvent)=>{e.preventDefault();if(!valid||busy)return;setBusy(true);setError(null);try{await api('/cash/open',{method:'POST',body:{branchId,date,amountCents:cents,reason:reason.trim()}});onDone();}catch(err){setError(err instanceof ApiError && err.code==='already_opened'?t('cash.alreadyOpened'):t(errorKey(err)));}finally{setBusy(false);}};
+  const submit=async(e:FormEvent)=>{e.preventDefault();if(!valid||busy||saved)return;setBusy(true);setError(null);try{await api('/cash/open',{method:'POST',body:{branchId,date,amountCents:cents,reason:reason.trim()}});setSaved(true);onDone();}catch(err){setError(err instanceof ApiError && err.code==='already_opened'?t('cash.alreadyOpened'):t(errorKey(err)));}finally{setBusy(false);}};
+  if(saved)return null;
   return <form className="card" onSubmit={e=>void submit(e)} aria-label={t('cash.opening')}><h2>{t('cash.opening')}</h2><p className="muted">{t('cash.openingHint')}</p><label className="field"><span>{t('cash.opening')}</span><input inputMode="decimal" dir="ltr" value={amount} onChange={e=>setAmount(e.target.value)} /></label><label className="field"><span>{t('cash.notes')}</span><input maxLength={500} value={reason} onChange={e=>setReason(e.target.value)} /></label>{error&&<p className="alert alert-error" role="alert">{error}</p>}<div className="actions"><button type="submit" className="btn btn-primary" disabled={!valid||busy}>{t('cash.confirmOpening')}</button></div></form>;
 }
 
