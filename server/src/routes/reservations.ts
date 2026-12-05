@@ -554,9 +554,8 @@ export function reservationsRouter(db: Db): Router {
           action: event === 'cancelled' ? 'reservation.cancel' : 'reservation.no_show',
           targetType: 'reservation',
           targetId: id,
-          metadata: { reference: reservationRef(before.number), reason, maintenanceApproval: approval },
+          metadata: { reference: reservationRef(before.number), reason },
         });
-        if (approval) await recordAudit(tx, { ...auditContext(req, res), action: 'reservation.maintenance_approve', targetType: 'reservation', targetId: id, metadata: approval });
         return loadReservation(tx, auth, id);
       });
       res.json({ reservation: toDto(row) });
@@ -589,8 +588,9 @@ export function reservationsRouter(db: Db): Router {
           action: 'reservation.reopen',
           targetType: 'reservation',
           targetId: id,
-          metadata: { reference: reservationRef(before.number), reason },
+          metadata: { reference: reservationRef(before.number), reason, maintenanceApproval: approval },
         });
+        if (approval) await recordAudit(tx, { ...auditContext(req, res), action: 'reservation.maintenance_approve', targetType: 'reservation', targetId: id, metadata: approval });
         return loadReservation(tx, auth, id);
       });
       res.json({ reservation: toDto(row) });
