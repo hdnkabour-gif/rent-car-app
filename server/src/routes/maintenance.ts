@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { Router } from 'express';
 import { z } from 'zod';
 import { withTransaction, type Db, type Queryable } from '../db/pool.js';
@@ -152,13 +153,36 @@ export function maintenanceRouter(db: Db): Router {
     res.status(204).end();
   });
 
+  // Scoped operation recovery, including records outside the 200-row history.
+  r.get('/vehicles/:id/operations/:operationId', requirePermission(db, 'vehicles.maintenance'), async (req,res)=>{
+    const {id,operationId}=parseParams(z.object({id:z.uuid(),operationId:z.uuid()}),req);
+    const auth=res.locals.auth!;
+    const result=await withTransaction(db,async tx=>{
+      const v=await loadScoped(tx,auth,id,true);
+      return (await tx.query('SELECT id,expense_id,operation_id FROM maintenance_records WHERE vehicle_id=$1 AND operation_id=$2 AND created_by=$3 AND operation_branch_id=$4',[id,operationId,auth.user.id,v.branch_id])).rows[0];
+    });
+    if(!result)throw notFound('Maintenance operation not found');
+    res.set('Cache-Control','no-store').json({id:result.id,expenseId:result.expense_id,operationId:result.operation_id});
+  });
+
   /** Work done by the garage: recorded once, never edited; the plan's next date/km follow from it. */
   r.post('/vehicles/:id/records', requirePermission(db, 'vehicles.maintenance'), async (req, res) => {
     const { id } = parseParams(z.object({ id: z.uuid() }), req);
     const b = parseBody(RecordBody, req);
     const auth = res.locals.auth!;
-    const recordId = await withTransaction(db, async (tx) => {
+    const key=z.uuid().safeParse(req.get('Idempotency-Key'));
+    if(!key.success)throw new AppError(400,'payment_operation_required','Reload the application before recording maintenance');
+    const operationId=key.data.toLowerCase();
+    const hash=createHash('sha256').update(JSON.stringify([id,b.planId??null,b.item,b.label,b.doneOn,b.km,b.garage,b.costCents??null,b.paidWith??null,b.notes])).digest('hex');
+    const result = await withTransaction(db, async (tx) => {
       const v = await loadScoped(tx, auth, id, true);
+      await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))',['maintenance-operation:'+operationId]);
+      const existing=(await tx.query('SELECT id,vehicle_id,created_by,operation_branch_id,operation_hash,expense_id FROM maintenance_records WHERE operation_id=$1',[operationId])).rows[0];
+      if(existing){
+        if(existing.vehicle_id!==id||existing.created_by!==auth.user.id||existing.operation_branch_id!==v.branch_id||existing.operation_hash!==hash)
+          throw new AppError(409,'payment_operation_conflict','This operation was already recorded with different details');
+        return {id:existing.id,expenseId:existing.expense_id,replayed:true};
+      }
       const future = await tx.query<{ f: boolean }>(`SELECT $1::date > (now() AT TIME ZONE '${TZ}')::date AS f`, [b.doneOn]);
       if (future.rows[0]!.f) throw new AppError(400, 'validation_failed', 'The work date cannot be in the future', [{ path: 'doneOn', message: 'Future' }]);
       if (b.planId) {
@@ -173,17 +197,17 @@ export function maintenanceRouter(db: Db): Router {
         });
       }
       const { rows } = await tx.query<{ id: string }>(
-        `INSERT INTO maintenance_records (vehicle_id, plan_id, item, label, done_on, km, garage, cost_cents, expense_id, notes, created_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING id`,
-        [id, b.planId ?? null, b.item, b.label, b.doneOn, b.km, b.garage, b.costCents ?? null, expenseId, b.notes, auth.user.id],
+        `INSERT INTO maintenance_records (vehicle_id, plan_id, item, label, done_on, km, garage, cost_cents, expense_id, notes, created_by, operation_id, operation_hash, operation_branch_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11,$12,$13,$14) RETURNING id`,
+        [id, b.planId ?? null, b.item, b.label, b.doneOn, b.km, b.garage, b.costCents ?? null, expenseId, b.notes, auth.user.id,operationId,hash,v.branch_id],
       );
       if (b.planId) {
         await tx.query('UPDATE maintenance_plans SET last_done_km = $2, last_done_on = $3, updated_at = now() WHERE id = $1', [b.planId, b.km, b.doneOn]);
       }
-      await recordAudit(tx, { ...auditContext(req, res), action: 'maintenance.record', targetType: 'vehicle', targetId: id, metadata: { item: b.item, km: b.km, costCents: b.costCents ?? null, expenseId } });
-      return rows[0]!.id;
+      await recordAudit(tx, { ...auditContext(req, res), action: 'maintenance.record', targetType: 'vehicle', targetId: id, metadata: { item: b.item, km: b.km, costCents: b.costCents ?? null, expenseId,operationId } });
+      return {id:rows[0]!.id,expenseId,replayed:false};
     });
-    res.status(201).json({ id: recordId });
+    res.status(result.replayed?200:201).json(result);
   });
 
   return r;

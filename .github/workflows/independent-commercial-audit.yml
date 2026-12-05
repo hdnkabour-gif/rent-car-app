@@ -1,10 +1,11 @@
-name: Expense and partial refund operation review
+name: Paid maintenance operation regression
 on:
   push:
-    branches: ['astra/expense-refund-idempotency-20261205']
+    branches: ['astra/maintenance-idempotency-20261205']
     paths:
       - '.github/workflows/independent-commercial-audit.yml'
       - 'server/**'
+      - 'web/**'
 permissions:
   contents: read
 jobs:
@@ -37,8 +38,10 @@ jobs:
       - run: createdb -h localhost -U fleetora_ci fleetora_ci_test
       - name: Typecheck
         run: npm run typecheck
-      - name: New refund and expense user-interface regression
-        run: npm run test -w @fleetora/web -- test/contracts.test.tsx -t 'AUDIT manager partial refund'
+      - name: Maintenance regression only
+        run: npm run test -w @fleetora/server -- test/slice5.test.ts -t 'maintenance by km'
+      - name: Maintenance recovery UI
+        run: npm run test -w @fleetora/web -- test/vehicles.test.tsx -t 'AUDIT maintenance lost response'
       - name: PostgreSQL 18 client for isolated restore
         run: |
           sudo install -d /usr/share/postgresql-common/pgdg
@@ -47,7 +50,8 @@ jobs:
           sudo apt-get remove -y libpq-dev
           sudo apt-get update && sudo apt-get install -y postgresql-client-18
           echo /usr/lib/postgresql/18/bin >> "$GITHUB_PATH"
-      - name: Historical ledger and encrypted restore for new expense key
-        run: npm run test -w @fleetora/server -- test/payment-upgrade.test.ts
-      - name: Migration and schema checks affected by 0024
+      - name: Populated upgrade from 0024 and isolated encrypted restore
+        run: npm run test -w @fleetora/server -- test/maintenance-upgrade.test.ts
+      - name: Schema and migration checks
         run: npm run test -w @fleetora/server -- test/migrate-safety.test.ts test/health.test.ts -t 'every migration|upgrading|records applied migrations'
+
