@@ -6,7 +6,7 @@ Application base: a7d05d65d86ea9ca3c74ed626213a7a21b82fc57. Only synthetic UAT h
 
 | ID | السيناريو | المتطلبات | الخطوات | المتوقع | الخطورة | الحالة | الدليل |
 |---|---|---|---|---|---|---|---|
-| RC-UAT-01 | دخول وأدوار | manager وموظف TEST إن توفر | ادخل وحاول فتح شاشة أو API غير مصرح | رفض الوصول؛ جلسة آمنة؛ صلاحيات وفق الدور الفعلي | P0 | PARTIAL | RC01 API401/403 ومدير200؛ دخول مدير UI ناجح؛ بقية الأدوار/الجلسة باقية |
+| RC-UAT-01 | دخول وأدوار | manager وموظف TEST إن توفر | ادخل وحاول فتح شاشة أو API غير مصرح | رفض الوصول؛ جلسة آمنة؛ صلاحيات وفق الدور الفعلي | P0 | PASS | RC01 anonymous401/employee403/self-escalation403/manager200; exact-base auth.test proves HttpOnly/SameSite Strict hashed token, revocation, expiry and idle timeout; CI 46768580979 |
 | RC-UAT-02 | ملف سيارة | سيارة ولوحة وهمية | سجل سيارة وتحقق من الحالة والبحث | سجل فريد؛ لا تكرار لوحة غير مقصود | P1 | PARTIAL | RC02 إنشاء ولوحة مكررة409؛ بحث الواجهة باقٍ |
 | RC-UAT-03 | حجز عادي | سيارة متاحة؛ 3 أيام ×300 | أنشئ حجزاً لعميل وهمي | إجمالي 900 وفق السياسة؛ حالة السيارة/الحجز صحيحة | P1 | PASS | RC03 حجز3×300=900 |
 | RC-UAT-04 | حجز متداخل | حجز قائم | حاول حجز نفس السيارة في نفس الفترة بجلستين | منع تداخل غير مصرح؛ دون حجز جزئي | P0 | PASS | RC04 تزامن201/409 وحجز واحد |
@@ -14,8 +14,8 @@ Application base: a7d05d65d86ea9ca3c74ed626213a7a21b82fc57. Only synthetic UAT h
 | RC-UAT-06 | العقد والتسليم | حجز مؤكد؛ وثائق وهمية؛ عداد 10000 | أنشئ عقداً، سجل الحالة/الوقود/العداد والتسليم | مرجع فريد؛ حالة مؤجرة؛ توثيق الحالة حسب الوظائف المتاحة | P1 | PARTIAL | RC06 تسليم10000/وقود8، مرجع فريد، rented، تكرار409؛ PDF اصطناعي مولّد ورقم التسجيل مطابق؛ الصور والمراجعة البصرية للـPDF باقيان |
 | RC-UAT-07 | رخصة أقل من سنة | رخصة اصطناعية عمرها 6 أشهر | ابدأ العقد؛ راجع تحذير المدير | تحذير واضح وقرار مدير موثق؛ VERIFY التنفيذ | P1 | PARTIAL | RC07 تحذير الرخصة مثبت؛ قرار المدير الموثق باقٍ |
 | RC-UAT-08 | دعوة العميل/OCR | TEST مع OCR مصرح؛ وثيقة اصطناعية فقط | رابط ورمز مؤقت؛ رفع صورة، تصحيح نتيجة ضعيفة | الرمز مؤقت ومحدود؛ لا اعتماد دون مراجعة؛ لا إرسال حقيقي | P0 | PARTIAL | RC08 consent400/upload201/employee403/localOCR503؛ الاستدلال والمراجعة غير مكتملين |
-| RC-UAT-09 | دعوة منتهية/مكررة | رمز TEST منتهٍ أو مستعمل | حاول الوصول وإعادة الاستخدام | رفض آمن؛ لا كشف بيانات عميل آخر | P0 | PARTIAL | RC09 منتهي410؛ إعادة استعمال الرمز غير موثقة |
-| RC-UAT-10 | دفع جزئي | عقد 900 | سجل 300 ثم 600 | متبقي 600 ثم صفر؛ إيصالات فريدة؛ لا تكرار | P0 | PARTIAL | RC10 قبض300/600 معرفان فريدان؛ إيصالات الواجهة والتكرار باقيان |
+| RC-UAT-09 | دعوة منتهية/مكررة | رمز TEST منتهٍ أو مستعمل | حاول الوصول وإعادة الاستخدام | رفض آمن؛ لا كشف بيانات عميل آخر | P0 | PASS | RC09 JSONL accepted-link replay410 and expired-link410; exact-base CI rejects invalid guesses, locks after five, revocation/expiry, guest private-file401 and repeated attach409; CI 46768580979 |
+| RC-UAT-10 | دفع جزئي | عقد 900 | سجل 300 ثم 600 | متبقي 600 ثم صفر؛ إيصالات فريدة؛ لا تكرار | P0 | PARTIAL | RC10 قبض300/600 مستقلان مثبتان؛ مرشح 4bff97f فشل replay (201+201، قبض600 بدل300)، Issue46؛ الكود المعني مطابق للأصل، مانع P0 |
 | RC-UAT-11 | الضمان | عقد 900؛ ضمان 2000 | سجل الضمان ثم راجع الإيراد والتزام الرد | فصل الضمان عن دخل الكراء؛ تحقق نوع الضمان وسياسة الشركة | P0 | PARTIAL | RC11 ضمان2000 منفصل عن المدفوع900؛ سياسة الشركة باقية |
 | RC-UAT-12 | العودة العادية | عقد مكتمل، عداد 10000 | أرجع عند الموعد، سجل 10300 وحالة السيارة | تسوية صحيحة؛ فرق 300km؛ توفر بعد إجراءات الفحص المعتمدة | P1 | PASS | RC12 normal-return فرق300km، إجمالي900، inspection_pending |
 | RC-UAT-13 | تأخير العودة | عودة بعد الموعد | اختر المدير ساعة/نصف يوم/يوم حسب السياسة | لا رسوم تلقائية غير معتمدة؛ مبلغ وسبب وأثر تدقيق | P0 | PARTIAL | RC13 ساعة بقرار مدير ورفض موظف؛ نصف يوم/يوم والتدقيق باقيان |
@@ -46,3 +46,7 @@ Run 47531864353 job 145710623493 at 705830eb155f93e75c51a8ebf52b1dac917228fb: SU
 
 ## Reconciled existing evidence — checkpoint 40
 Exact original CI run [46768580979](https://github.com/hdnkabour-gif/rent-car-app/actions/runs/46768580979) at a7d05d65d86ea9ca3c74ed626213a7a21b82fc57, job 143075793023, SUCCESS, inspected test source and named passing log records; no tests repeated. Promoted RC-UAT-15 based on combined already-executed UAT and exact-base CI. This is evidence reconciliation, not new execution. Remaining items not promoted. Commercial verdict remains NO-GO.
+
+## Independent audit checkpoint 46 — 2026-12-05
+P0 RC10 exact candidate replay FAIL: run47548674954, audit-only 4fcff08, contract900, same300 receipt POST201+201, n2/600 instead of n1/300. contracts.ts unchanged from frozen RC; defect is proven on candidate, source-equivalent baseline affected; keep baseline PARTIAL row and explicit blocking finding until fix, no candidate promotion. Issue46 https://github.com/hdnkabour-gif/rent-car-app/issues/46. RC20 full reconciliation and same reports.read guard confirmed, direct denied export test remains. Two navigation PASS lines from run47523345990 job145684304751 archived now (were previously log-only).
+Owner's established clean-start policy: no required migration of trial data; original archive restore remains untested, not falsely passed. New final CLIENT configured encrypted offsite backup/isolated restore required before real data. No production/merge/deploy. NO-GO.

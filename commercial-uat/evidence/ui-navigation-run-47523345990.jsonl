@@ -1,0 +1,2 @@
+{"id":"RC-22-business-navigation-fr-1440","status":"PASS","evidence":{"routes":7,"noHorizontalOverflow":true,"formsSubmittedViaUI":false},"at":"2026-12-05T13:09:53.598Z","runId":47523345990,"jobId":145684304751,"head":"719c9babf40de08181ae727d1c88af83f5bbc09b"}
+{"id":"RC-22-business-navigation-ar-390","status":"PASS","evidence":{"routes":7,"noHorizontalOverflow":true,"formsSubmittedViaUI":false},"at":"2026-12-05T13:10:04.220Z","runId":47523345990,"jobId":145684304751,"head":"719c9babf40de08181ae727d1c88af83f5bbc09b"}
