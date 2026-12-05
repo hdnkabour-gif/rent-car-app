@@ -1,0 +1,60 @@
+name: Fleetora final integration gate — synthetic only
+on:
+  push:
+    branches: ['astra/fleetora-final-integration-20261205']
+    paths:
+      - '.github/workflows/final-integration-review.yml'
+      - 'server/**'
+      - 'web/**'
+permissions:
+  contents: read
+jobs:
+  targeted:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:18.7
+        env:
+          POSTGRES_USER: fleetora_ci
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_DB: fleetora_ci_dev
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U fleetora_ci -d fleetora_ci_dev"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      DATABASE_URL: postgres://fleetora_ci@localhost:5432/fleetora_ci_dev
+      TEST_DATABASE_URL: postgres://fleetora_ci@localhost:5432/fleetora_ci_test
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: createdb -h localhost -U fleetora_ci fleetora_ci_test
+      - name: Typecheck
+        run: npm run typecheck
+      - name: PostgreSQL 18 client for isolated restore
+        run: |
+          sudo install -d /usr/share/postgresql-common/pgdg
+          sudo curl -fsSL -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt noble-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list
+          sudo apt-get remove -y libpq-dev
+          sudo apt-get update && sudo apt-get install -y postgresql-client-18
+          echo /usr/lib/postgresql/18/bin >> "$GITHUB_PATH"
+      - name: Final integrated backend and frontend suite
+        run: npm test
+      - name: Lint
+        if: always()
+        run: npm run lint
+      - name: Clean install and idempotent migration on disposable dev DB
+        run: |
+          npm run migrate
+          npm run migrate | tee migrate-second-run.log
+          grep -q "Database is up to date" migrate-second-run.log
+      - name: Build
+        run: npm run build
