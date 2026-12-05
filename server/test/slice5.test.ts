@@ -283,7 +283,7 @@ describe('maintenance by km and date (BR-16)', () => {
     const key=randomUUID(),body={planId:plan,item:'oil_change',doneOn:today(),km:1000,costCents:10000,paidWith:'cash'};
     const send=()=>manager.post(endpoint+'/records').set(CSRF).set('Idempotency-Key',key).send(body);
     // Fault injection in disposable test DB only, after all money and plan writes.
-    await ctx.pool.query("CREATE FUNCTION test_reject_maintenance_audit() RETURNS trigger LANGUAGE plpgsql AS $ BEGIN IF NEW.action='maintenance.record' THEN RAISE EXCEPTION 'synthetic audit failure'; END IF; RETURN NEW; END $");
+    await ctx.pool.query("CREATE FUNCTION test_reject_maintenance_audit() RETURNS trigger LANGUAGE plpgsql AS $fault$ BEGIN IF NEW.action='maintenance.record' THEN RAISE EXCEPTION 'synthetic audit failure'; END IF; RETURN NEW; END $fault$");
     await ctx.pool.query('CREATE TRIGGER test_audit_failure BEFORE INSERT ON audit_logs FOR EACH ROW EXECUTE FUNCTION test_reject_maintenance_audit()');
     try{
       await send().expect(500);
@@ -406,6 +406,24 @@ describe('WhatsApp reminders (wa.me, sent by a person — D-016)', () => {
 });
 
 describe('reports', () => {
+  it('BOUNDARY RC20 direct CSV denies ungranted roles and scopes delegated exports',async()=>{
+    const actor=(await ctx.pool.query("SELECT id FROM users WHERE email='e@example.test'")).rows[0].id;
+    const mgr=(await ctx.pool.query("SELECT id FROM users WHERE email='m@example.test'")).rows[0].id;
+    const q='from='+today()+'&to='+today();
+    await employee.get('/api/reports/export.csv?type=payments&'+q).expect(403);
+    await employee.get('/api/reports/export.csv?type=expenses&'+q).expect(403);
+    for(const [branchId,supplier,amountCents] of [[cas,'AUDIT CAS ONLY',10000],[rak,'AUDIT RAK PRIVATE',20000]] as const)
+      await manager.post('/api/cash/expenses').set(CSRF).set('Idempotency-Key',randomUUID()).send({branchId,supplier,amountCents,category:'fuel',method:'cash'}).expect(201);
+    await ctx.pool.query("INSERT INTO user_permission_grants(user_id,permission_code,granted_by) VALUES($1,'reports.read',$2)",[actor,mgr]);
+    const csv=(await employee.get('/api/reports/export.csv?type=expenses&'+q).expect(200)).text;
+    expect(csv).toContain('AUDIT CAS ONLY');expect(csv).not.toContain('AUDIT RAK PRIVATE');
+    const summary=(await employee.get('/api/reports/summary?'+q).expect(200)).body;
+    expect(summary.expenses.totalCents).toBe(10000);
+    await employee.get('/api/reports/export.csv?type=expenses&'+q+'&branchId='+rak).expect(403);
+    await employee.get('/api/reports/export.csv?type=payments&'+q+'&branchId='+rak).expect(403);
+    await employee.get('/api/reports/summary?'+q+'&branchId='+rak).expect(403);
+  });
+
   it('income = rent paid + deposits kept; deposits received are not income; expenses by category; CSV for the accountant', async () => {
     const k = await openContract([
       { kind: 'rental', method: 'cash', amountCents: 50000 },
