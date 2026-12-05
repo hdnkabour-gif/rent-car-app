@@ -92,7 +92,7 @@ describe('RC10 operation replay protection', () => {
     await post(dKey,dep).expect(200);
     expect((await manager.get(`/api/contracts/${k.id}`).expect(200)).body.balances.depositHeldCents).toBe(20000);
     expect(await auditRows(ctx.pool,'payment.deposit_in')).toHaveLength(1);
-    console.log(JSON.stringify({test:'RC10-idempotent',receiptRows:2,paidCents:60000,depositRows:1,depositCents:20000,replayProtected:true}));
+    console.warn(JSON.stringify({test:'RC10-idempotent',receiptRows:2,paidCents:60000,depositRows:1,depositCents:20000,replayProtected:true}));
   });
 });
 
@@ -231,6 +231,26 @@ describe('during and after the rental', () => {
     expect(v.vehicle).toMatchObject({ status: 'inspection_pending', mileageKm: 1500, fuelEighths: 6 });
     expect((await employee.get(`/api/reservations/${r.id}`).expect(200)).body.reservation.status).toBe('completed');
     await manager.post(`/api/contracts/${k.id}/checkin`).set(CSRF).send({ kmIn: 1600, fuelIn: 6 }).expect(409);
+  });
+
+  it('FINAL RC13 manager charges whole days without duplicate money, with reason and audit', async () => {
+    const r=await reserve();
+    const k=(await checkout(employee,r.id).expect(201)).body.contract;
+    await ctx.pool.query(`UPDATE contracts SET out_at=now()-interval '5 days',planned_end_at=now()-interval '26 hours' WHERE id=$1`,[k.id]);
+    await employee.post(`/api/contracts/${k.id}/checkin`).set(CSRF).send({kmIn:1500,fuelIn:6}).expect(200);
+    const charge={decision:'charge',unit:'day',quantity:2,unitCents:30000,reason:'TEST manager confirms two days'};
+    await employee.post(`/api/contracts/${k.id}/late-fee`).set(CSRF).send(charge).expect(403);
+    const out=(await manager.post(`/api/contracts/${k.id}/late-fee`).set(CSRF).send(charge).expect(200)).body;
+    expect(out.contract).toMatchObject({totalCents:k.totalCents+60000,late:{status:'charged',unit:'day',quantity:2,feeCents:60000}});
+    expect(out.balances.restCents).toBe(k.totalCents+60000);
+    await manager.post(`/api/contracts/${k.id}/late-fee`).set(CSRF).send({...charge,reason:undefined}).expect(400);
+    const replay=(await manager.post(`/api/contracts/${k.id}/late-fee`).set(CSRF).send(charge).expect(200)).body;
+    expect(replay.contract.totalCents).toBe(k.totalCents+60000);
+    expect(await auditRows(ctx.pool,'contract.late_fee')).toHaveLength(2);
+    const detail=(await manager.get(`/api/contracts/${k.id}`).expect(200)).body;
+    expect(detail.contract.totalCents).toBe(k.totalCents+60000);
+    expect(detail.events.filter((e:{event:string})=>e.event==='late_fee')).toHaveLength(2);
+    console.warn('FINAL-RC13-DAY',JSON.stringify({feeCents:60000,authorizedOnly:true,auditCount:2,reasonlessRevisionRefused:true,noDuplicateMoney:true}));
   });
 
   it('a manager can decide the late charge directly at the return', async () => {

@@ -1,3 +1,4 @@
+import { createRunDatabase, dropRunDatabase, runDatabaseUrl } from '../src/db/target-guard.js';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, copyFile, readdir, rm, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -8,12 +9,14 @@ import { expect, it } from 'vitest';
 import { MIGRATIONS_DIR, migrate, applyRuntimeGrants } from '../src/db/migrate.js';
 import { createApp } from '../src/app.js';
 import { createBackup, restoreBackup, verifyBackup } from '../src/backup/backup.js';
-import { createUser, CSRF, loginAgent, RUN_DB, RUN_DB_URL, testConfig, TEST_STORAGE_DIR } from './helpers.js';
+import { createUser, CSRF, loginAgent, testConfig, TEST_STORAGE_DIR } from './helpers.js';
 
 // Real migration, encrypted archive and restore; all data is synthetic and local to this run.
 it('maintenance upgrade from 0024 preserves historic records and replays after encrypted recovery', async () => {
-  const pool=new pg.Pool({connectionString:RUN_DB_URL,max:5});
   const maintenance=new pg.Pool({connectionString:process.env.TEST_DATABASE_URL,max:1});
+    const RUN_DB=await createRunDatabase(maintenance);
+    const RUN_DB_URL=runDatabaseUrl(process.env.TEST_DATABASE_URL!,RUN_DB);
+    const pool=new pg.Pool({connectionString:RUN_DB_URL,max:5});
   const root=await mkdtemp(path.join(tmpdir(),'fleetora-rc10-upgrade-'));
   const legacy=path.join(root,'legacy');
   const target=RUN_DB.replace(/_test$/,'_mt_restore_test');
@@ -28,14 +31,14 @@ it('maintenance upgrade from 0024 preserves historic records and replays after e
     const m=await createUser(pool,{email:'maintenance-upgrade@example.test',role:'manager'});
     const id=async(sql:string,params:unknown[]=[]) => (await pool.query(sql,params)).rows[0].id as string;
     const b=await id("INSERT INTO branches(code,name,city) VALUES('OLD','TEST branch','Casablanca') RETURNING id");
-    const c=await id("INSERT INTO customers(full_name,phone,phone_key,created_by) VALUES('TEST Client','0600000001','212600000001',$1) RETURNING id",[m.id]);
+    await id("INSERT INTO customers(full_name,phone,phone_key,created_by) VALUES('TEST Client','0600000001','212600000001',$1) RETURNING id",[m.id]);
     const v=await id("INSERT INTO vehicles(branch_id,plate,plate_key,make,model,fuel_type,transmission,mileage_km,created_by) VALUES($1,'99991-أ-1','99991A1','Dacia','Logan','diesel','manual',1000,$2) RETURNING id",[b,m.id]);
     const oldExpense=(await pool.query("INSERT INTO expenses(branch_id,vehicle_id,category,amount_cents,method,spent_on,created_by) VALUES($1,$2,'maintenance',5000,'cash',CURRENT_DATE,$3) RETURNING id",[b,v,m.id])).rows[0].id;
     const oldRecord=(await pool.query("INSERT INTO maintenance_records(vehicle_id,item,done_on,km,cost_cents,expense_id,created_by) VALUES($1,'brakes',CURRENT_DATE,1000,5000,$2,$3) RETURNING to_jsonb(maintenance_records) AS row",[v,oldExpense,m.id])).rows[0].row;
     expect(await migrate(pool)).toEqual(['0025_maintenance_operations', '0026_cash_ledger_lock', '0027_cash_recounts']);
     expect(await migrate(pool)).toEqual([]);
     expect((await pool.query("SELECT to_jsonb(r)-'operation_id'-'operation_hash'-'operation_branch_id' AS row,operation_id,operation_hash,operation_branch_id FROM maintenance_records r WHERE id=$1",[oldRecord.id])).rows[0]).toEqual({row:oldRecord,operation_id:null,operation_hash:null,operation_branch_id:null});
-    const app=createApp({config:testConfig(),db:pool,logger:pino({level:'silent'})});
+    const app=createApp({config:testConfig({DATABASE_URL:RUN_DB_URL}),db:pool,logger:pino({level:'silent'})});
     const agent=await loginAgent(app,m.email,m.password);
     const endpoint='/api/maintenance/vehicles/'+v+'/records',key=randomUUID();
     const today=new Intl.DateTimeFormat('en-CA',{timeZone:'Africa/Casablanca'}).format(new Date());
@@ -70,11 +73,11 @@ it('maintenance upgrade from 0024 preserves historic records and replays after e
       expect((await restored.query('SELECT count(*)::int n FROM maintenance_records')).rows[0]).toEqual({n:2});
       expect((await restored.query('SELECT count(*)::int n,sum(amount_cents)::int amount FROM expenses')).rows[0]).toEqual({n:2,amount:15000});
       expect((await restored.query("SELECT to_jsonb(r)-'operation_id'-'operation_hash'-'operation_branch_id' AS row FROM maintenance_records r WHERE id=$1",[oldRecord.id])).rows[0].row).toEqual(oldRecord);
-      console.log(JSON.stringify({test:'maintenance-upgrade-restore',historicRowsPreserved:1,maintenanceRows:2,expenseRows:2,expensesCents:15000,replayAfterRestore:200,runtimeUniqueGuard:true}));
+      console.warn(JSON.stringify({test:'maintenance-upgrade-restore',historicRowsPreserved:1,maintenanceRows:2,expenseRows:2,expensesCents:15000,replayAfterRestore:200,runtimeUniqueGuard:true}));
     }finally{await restored.end();}
   }finally{
     await maintenance.query('DROP DATABASE IF EXISTS "'+target+'" WITH (FORCE)');
     if(roleCreated){await pool.query('DROP OWNED BY "'+role+'"');await pool.query('DROP ROLE "'+role+'"');}
-    await maintenance.end();await pool.end();await rm(root,{recursive:true,force:true});
+    await pool.end();await dropRunDatabase(maintenance,RUN_DB);await maintenance.end();await rm(root,{recursive:true,force:true});
   }
 },60000);

@@ -245,12 +245,13 @@ function RecordForm({ vehicleId, mileageKm, plans, onClose, onDone }: { vehicleI
   const [pendingId,setPendingId]=useState<string|null>(()=>{try{return sessionStorage.getItem(storageKey);}catch{return null;}});
   const pending=useRef(pendingId);
   const submitted=useRef<string|null>(null);
+  const [hasSubmitted,setHasSubmitted]=useState(false);
   const inFlight=useRef(false);
   const [busy,setBusy]=useState(false);
   const [uncertain,setUncertain]=useState(pendingId!==null);
   const recovery=useApi<{id:string;operationId:string}>(pendingId&&uncertain?`/maintenance/vehicles/${vehicleId}/operations/${pendingId}`:null);
   const recovered=!!pendingId&&recovery.data?.operationId===pendingId;
-  const clear=()=>{sessionStorage.removeItem(storageKey);pending.current=null;submitted.current=null;setPendingId(null);setUncertain(false);};
+  const clear=()=>{sessionStorage.removeItem(storageKey);pending.current=null;submitted.current=null;setHasSubmitted(false);setPendingId(null);setUncertain(false);};
   const [planId, setPlanId] = useState(plans[0]?.id ?? '');
   const [item, setItem] = useState<Item>(plans[0]?.item ?? 'oil_change');
   const [doneOn, setDoneOn] = useState(new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Casablanca' }).format(new Date()));
@@ -275,7 +276,7 @@ function RecordForm({ vehicleId, mileageKm, plans, onClose, onDone }: { vehicleI
       const body={planId:planId||null,item,doneOn,km:Number(km),garage:garage.trim()||null,costCents:cents,paidWith:paidWith||null,notes:notes.trim()||null};
       const canonical=JSON.stringify(body);
       if(submitted.current!==null&&submitted.current!==canonical){setUncertain(true);setError(t('mt.pending'));return;}
-      submitted.current=canonical;
+      submitted.current=canonical;setHasSubmitted(true);
       await api(`/maintenance/vehicles/${vehicleId}/records`,{method:'POST',operationId:id,body});
       clear();
       onDone();
@@ -286,7 +287,7 @@ function RecordForm({ vehicleId, mileageKm, plans, onClose, onDone }: { vehicleI
     } finally {inFlight.current=false;setBusy(false);}
   };
   if(recovered)return <div className="transition-form"><p role="status">{t('mt.recovered')}</p><button type="button" className="btn" onClick={()=>{clear();onDone();}}>{t('mt.acknowledge')}</button></div>;
-  const locked=busy||(uncertain&&submitted.current!==null);
+  const locked=busy||(uncertain && hasSubmitted);
   return (
     <form className="transition-form" onSubmit={(e) => void submit(e)} aria-label={t('mt.record')}>
       {uncertain&&<p role="status">{t('mt.pending')}</p>}
