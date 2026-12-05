@@ -817,6 +817,7 @@ export const ar: Record<MessageKey, string> = {
   'k.depositReturned': 'الضمانة المرجعة',
   'k.depositKept': 'الضمانة المحتجزة',
   'k.depositNotRevenue': 'الضمانة ليست مدخولاً: تُرجع أو تُحتجز مع ذكر السبب.',
+  'k.paymentPending': 'هناك عملية سابقة لم يتأكد تسجيلها. راجع المقبوضات ثم أعد محاولة العملية نفسها فقط.',
   'k.addPayment': 'تسجيل أداء',
   'k.addDeposit': 'استلام ضمانة',
   'k.refundDeposit': 'إرجاع الضمانة',

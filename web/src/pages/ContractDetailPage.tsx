@@ -1,7 +1,7 @@
 import { useRef, useState, type FormEvent } from 'react';
 import { Link, useLocation, useParams } from 'react-router-dom';
 import { ArrowLeft, FileText, ImagePlus, Printer, Upload } from 'lucide-react';
-import { api, uploadFile } from '../api';
+import { api, ApiError, uploadFile } from '../api';
 import { useAuth } from '../auth';
 import { useI18n, type MessageKey } from '../i18n';
 import { useApi } from '../useApi';
@@ -192,6 +192,7 @@ export function ContractDetailPage() {
         {(panel === 'pay' || panel === 'deposit_in' || panel === 'deposit_out' || panel === 'deposit_kept') && (
           <PaymentForm
             contractId={k.id}
+            confirmedOperations={data.payments.flatMap(p => p.operationId ? [p.operationId] : [])}
             kind={panel === 'pay' ? 'rental' : panel}
             max={panel === 'pay' ? b.restCents : panel === 'deposit_in' ? null : b.depositHeldCents}
             defaultMethod={panel === 'deposit_out' || panel === 'deposit_kept' ? data.payments.filter((p) => p.kind === 'deposit_in' && !p.reversedBy).at(-1)?.method : undefined}
@@ -437,6 +438,7 @@ function PaymentList({ data, onChanged }: { data: ContractDetail; onChanged: () 
 
 function PaymentForm({
   contractId,
+  confirmedOperations,
   kind,
   max,
   defaultMethod,
@@ -444,6 +446,7 @@ function PaymentForm({
   onDone,
 }: {
   contractId: string;
+  confirmedOperations: string[];
   kind: Exclude<PaymentKind, 'reversal'>;
   max: number | null;
   defaultMethod?: PaymentMethod;
@@ -457,7 +460,29 @@ function PaymentForm({
   const [method, setMethod] = useState<PaymentMethod>(defaultMethod ?? 'cash');
   const [reference, setReference] = useState('');
   const [reason, setReason] = useState('');
+  // Persist only the operation UUID in this tab, never the payment details.
+  // After a reload the ledger identifies a previously committed operation.
+  const storageKey = `fleetora:payment:${contractId}:${kind}`;
+  const [pendingId, setPendingId] = useState<string | null>(() => {
+    try {
+      const id = sessionStorage.getItem(storageKey);
+      if (id && confirmedOperations.includes(id)) {
+        sessionStorage.removeItem(storageKey);
+        return null;
+      }
+      return id;
+    } catch { return null; }
+  });
+  const pending = useRef(pendingId);
+  const inFlight = useRef(false);
+  const [uncertain, setUncertain] = useState(pendingId !== null);
   const [busy, setBusy] = useState(false);
+  const clearOperation = () => {
+    try { sessionStorage.removeItem(storageKey); } catch { /* retry UUID still lives in this form */ }
+    pending.current = null;
+    setPendingId(null);
+    setUncertain(false);
+  };
   const [error, setError] = useState<string | null>(null);
   const cents = parseMoney(amount);
   const invalid = cents === null || Number.isNaN(cents) || cents <= 0 || (max !== null && cents > max) || (kind === 'deposit_kept' && !reason.trim());
@@ -465,19 +490,35 @@ function PaymentForm({
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
+    if (inFlight.current || invalid) return;
+    inFlight.current = true;
     setBusy(true);
     setError(null);
+    const wasPending = pending.current !== null;
     try {
-      await api(`/contracts/${contractId}/payments`, { method: 'POST', body: { kind, method, amountCents: cents, reference: reference || null, reason: reason || null } });
+      const id = pending.current ?? crypto.randomUUID();
+      // Fail closed before sending if retry state cannot be preserved.
+      sessionStorage.setItem(storageKey, id);
+      pending.current = id;
+      setPendingId(id);
+      await api(`/contracts/${contractId}/payments`, { method: 'POST', operationId: id, body: { kind, method, amountCents: cents, reference: reference || null, reason: reason || null } });
+      clearOperation();
       onDone();
     } catch (err) {
+      // A network failure or 5xx has an unknown outcome. Keep the UUID;
+      // never silently turn a retry into a new receipt.
+      if (err instanceof ApiError && err.status >= 400 && err.status < 500 && !wasPending && err.code !== 'payment_operation_conflict') clearOperation();
+      else if (pending.current) setUncertain(true);
       setError(contractErrorText(err, t));
+    } finally {
+      inFlight.current = false;
       setBusy(false);
     }
   };
   return (
     <form className="transition-form" onSubmit={submit} aria-label={title}>
       <h3>{title}</h3>
+      {uncertain && <p className="alert" role="status">{t('k.paymentPending')}</p>}
       <div className="grid">
         <label className="field">
           <span>{t('k.amount')}</span>
@@ -509,7 +550,7 @@ function PaymentForm({
         </div>
       )}
       <div className="actions">
-        <button type="button" className="btn" onClick={onClose}>
+        <button type="button" className="btn" disabled={busy} onClick={onClose}>
           {t('common.cancel')}
         </button>
         <button type="submit" className="btn btn-primary" disabled={busy || invalid}>

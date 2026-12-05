@@ -815,6 +815,7 @@ export const fr = {
   'k.depositReturned': 'Caution rendue',
   'k.depositKept': 'Caution retenue',
   'k.depositNotRevenue': 'La caution n’est pas un revenu : elle est rendue ou retenue avec motif.',
+  'k.paymentPending': 'Une opération précédente est en attente de confirmation. Vérifiez les paiements, puis réessayez uniquement la même opération.',
   'k.addPayment': 'Encaisser un paiement',
   'k.addDeposit': 'Recevoir une caution',
   'k.refundDeposit': 'Rendre la caution',

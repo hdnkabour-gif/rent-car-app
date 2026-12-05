@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type TestAgent from 'supertest/lib/agent.js';
 import { auditRows, createUser, CSRF, loginAgent, resetDatabase, setupTestApp, type TestContext } from './helpers.js';
@@ -62,18 +63,36 @@ afterAll(async () => {
   await ctx.pool.end();
 });
 
-describe('independent RC10 acceptance: partial receipt replay', () => {
-  it('RC10 identical replay of one partial receipt must not record the payment twice',async()=>{
+describe('RC10 operation replay protection', () => {
+  it('RC10 same partial receipt replays once, distinct equal receipts remain valid, permissions and conflicts hold', async () => {
     const r=await reserve(car,at(0,0),at(2,23));
     const k=(await checkout(employee,r.id).expect(201)).body.contract;
     expect(k.totalCents).toBe(90000);
-    const receipt={kind:'rental',method:'cash',amountCents:30000,reference:'TEST-SINGLE-RECEIPT-001'};
-    const first=await employee.post(`/api/contracts/${k.id}/payments`).set(CSRF).send(receipt).expect(201);
-    expect(first.body.balances.paidCents).toBe(30000);
-    const replay=await employee.post(`/api/contracts/${k.id}/payments`).set(CSRF).send(receipt);
-    const ledger=(await ctx.pool.query("SELECT count(*)::int AS n,COALESCE(sum(amount_cents),0)::int AS amount FROM payments WHERE contract_id=$1 AND kind='rental'",[k.id])).rows[0];
-    console.log(JSON.stringify({test:'RC10-replay',first:first.status,replay:replay.status,ledger}));
-    expect(ledger).toEqual({n:1,amount:30000});
+    const body={kind:'rental',method:'cash',amountCents:30000,reference:'TEST-RECEIPT-001'};
+    const post=(key:string, data=body, agent=employee)=>agent.post(`/api/contracts/${k.id}/payments`).set(CSRF).set('Idempotency-Key',key).send(data);
+    await employee.post(`/api/contracts/${k.id}/payments`).set(CSRF).send(body).expect(400);
+    const key=randomUUID();
+    const results=await Promise.all([post(key),post(key)]);
+    expect(results.map(x=>x.status).sort()).toEqual([200,201]);
+    expect(results[0].body.paymentId).toBe(results[1].body.paymentId);
+    const retry=await post(key).expect(200);
+    expect(retry.body).toMatchObject({replayed:true,balances:{paidCents:30000}});
+    await post(key,{...body,amountCents:10000}).expect(409);
+    await post(randomUUID()).expect(201);
+    const ledger=await ctx.pool.query("SELECT count(*)::int AS n,sum(amount_cents)::int AS amount FROM payments WHERE contract_id=$1 AND kind='rental'",[k.id]);
+    expect(ledger.rows[0]).toEqual({n:2,amount:60000});
+    expect(await auditRows(ctx.pool,'payment.rental')).toHaveLength(2);
+    expect((await manager.get(`/api/contracts/${k.id}`).expect(200)).body.payments.some((p:{operationId:string})=>p.operationId===key)).toBe(true);
+    const outsider=await createUser(ctx.pool,{email:'out@example.test',role:'employee'});
+    const outside=await loginAgent(ctx.app,outsider.email,outsider.password);
+    await post(key,body,outside).expect(404);
+    const dKey=randomUUID();
+    const dep={...body,kind:'deposit_in',amountCents:20000};
+    await post(dKey,dep).expect(201);
+    await post(dKey,dep).expect(200);
+    expect((await manager.get(`/api/contracts/${k.id}`).expect(200)).body.balances.depositHeldCents).toBe(20000);
+    expect(await auditRows(ctx.pool,'payment.deposit_in')).toHaveLength(1);
+    console.log(JSON.stringify({test:'RC10-idempotent',receiptRows:2,paidCents:60000,depositRows:1,depositCents:20000,replayProtected:true}));
   });
 });
 
@@ -235,7 +254,7 @@ describe('during and after the rental', () => {
   it('deposit: refund and keep need their rights; kept needs a reason; mistakes are reversed, never edited', async () => {
     const r = await reserve();
     const k = (await checkout(employee, r.id, { payments: [{ kind: 'deposit_in', method: 'card', amountCents: 300000, reference: 'Empreinte' }, { kind: 'rental', method: 'cash', amountCents: 10000 }] }).expect(201)).body.contract;
-    const pay = (body: Record<string, unknown>, agent = manager) => agent.post(`/api/contracts/${k.id}/payments`).set(CSRF).send(body);
+    const pay = (body: Record<string, unknown>, agent = manager) => agent.post(`/api/contracts/${k.id}/payments`).set(CSRF).set('Idempotency-Key', randomUUID()).send(body);
     await pay({ kind: 'deposit_out', method: 'card', amountCents: 100000 }, employee).expect(403);
     await pay({ kind: 'deposit_kept', method: 'card', amountCents: 50000 }).expect(400);
     await pay({ kind: 'deposit_kept', method: 'card', amountCents: 50000, reason: 'Rayure portière' }).expect(201);

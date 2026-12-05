@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type TestAgent from 'supertest/lib/agent.js';
 import { auditRows, createUser, CSRF, loginAgent, resetDatabase, setupTestApp, type TestContext } from './helpers.js';
@@ -42,7 +43,7 @@ async function paidLateFee(plate: string, method: 'cash' | 'transfer' = 'cash', 
   await ctx.pool.query(`UPDATE contracts SET out_at = now() - interval '2 days', planned_end_at = now() - interval '2 hours' WHERE id = $1`, [k.id]);
   await employee.post(`/api/contracts/${k.id}/checkin`).set(CSRF).send({ kmIn: 1100, fuelIn: 8 }).expect(200);
   await manager.post(`/api/contracts/${k.id}/late-fee`).set(CSRF).send({ decision: 'charge', unit: 'hour', quantity: 1, unitCents: options.fee }).expect(200);
-  await manager.post(`/api/contracts/${k.id}/payments`).set(CSRF).send({ kind: 'rental', method, amountCents: k.totalCents + options.fee }).expect(201);
+  await manager.post(`/api/contracts/${k.id}/payments`).set(CSRF).set('Idempotency-Key', randomUUID()).send({ kind: 'rental', method, amountCents: k.totalCents + options.fee }).expect(201);
   const detail = (await manager.get(`/api/contracts/${k.id}`).expect(200)).body;
   const receipt = detail.payments.find((p: { kind: string }) => p.kind === 'rental');
   return { k, receipt };
@@ -279,7 +280,7 @@ describe('RC-03 reconciliation after a refund is reversed (Astra P2)', () => {
       const { k, receipt } = await paidLateFee(`TEST-1${method === 'cash' ? 1 : 2}-A`, method);
       await manager.post(`/api/contracts/${k.id}/late-fee`).set(CSRF).send({ decision: 'waive', reason: 'TEST' }).expect(200);
       await refund(manager, k.id, receipt.id, { amountCents: 2000, method, reason: 'Pénalité annulée' }).expect(201);
-      await manager.post(`/api/contracts/${k.id}/payments`).set(CSRF).send({ kind: 'deposit_out', method: 'cash', amountCents: 50000 }).expect(201);
+      await manager.post(`/api/contracts/${k.id}/payments`).set(CSRF).set('Idempotency-Key', randomUUID()).send({ kind: 'deposit_out', method: 'cash', amountCents: 50000 }).expect(201);
       let v = await reconcile(k.id, today(), today());
       expect(v.balances).toMatchObject({ paidCents: 10000, overpaidCents: 0, depositHeldCents: 0 });
       expect(sumBy(v.rows, 'Location')).toBe(v.balances.paidCents);

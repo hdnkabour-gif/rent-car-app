@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type TestAgent from 'supertest/lib/agent.js';
 import { csvCell } from '../src/routes/reports.js';
@@ -227,7 +228,7 @@ describe('cash closing', () => {
       { kind: 'deposit_in', method: 'cheque', amountCents: 300000, reference: 'CHQ 1' },
       { kind: 'deposit_in', method: 'cash', amountCents: 100000 },
     ]);
-    await manager.post(`/api/contracts/${k.id}/payments`).set(CSRF).send({ kind: 'deposit_out', method: 'cash', amountCents: 100000 }).expect(201);
+    await manager.post(`/api/contracts/${k.id}/payments`).set(CSRF).set('Idempotency-Key', randomUUID()).send({ kind: 'deposit_out', method: 'cash', amountCents: 100000 }).expect(201);
     await employee.post('/api/cash/expenses').set(CSRF).send({ branchId: cas, category: 'washing', amountCents: 10000, method: 'cash' }).expect(201);
     await employee.post('/api/cash/expenses').set(CSRF).send({ branchId: cas, category: 'repair', amountCents: 90000, method: 'transfer' }).expect(201);
     const day = (await employee.get(`/api/cash/day?branchId=${cas}`).expect(200)).body;
@@ -306,7 +307,7 @@ describe('reports', () => {
       { kind: 'rental', method: 'transfer', amountCents: 40000 },
       { kind: 'deposit_in', method: 'cheque', amountCents: 300000 },
     ]);
-    await manager.post(`/api/contracts/${k.id}/payments`).set(CSRF).send({ kind: 'deposit_kept', method: 'cheque', amountCents: 20000, reason: 'Rayure' }).expect(201);
+    await manager.post(`/api/contracts/${k.id}/payments`).set(CSRF).set('Idempotency-Key', randomUUID()).send({ kind: 'deposit_kept', method: 'cheque', amountCents: 20000, reason: 'Rayure' }).expect(201);
     await employee.post('/api/cash/expenses').set(CSRF).send({ branchId: cas, category: 'fuel', amountCents: 15000, method: 'cash', supplier: '=HYPERLINK("x")' }).expect(201);
     const q = `from=${today()}&to=${today()}`;
     await employee.get(`/api/reports/summary?${q}`).expect(403);
