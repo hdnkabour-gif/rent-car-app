@@ -1,0 +1,2 @@
+{"id":"RC06-print-plate-diagnostic","raw":"TEST\n-\nUI\n-\n1","dom":"TEST-UI-1","snapshot":"TEST-UI-1","runId":47531864353,"jobId":145710623493,"head":"705830eb155f93e75c51a8ebf52b1dac917228fb"}
+{"id":"RC-06-contract-print-render","status":"PASS","evidence":{"syntheticCustomerAndVehicle":true,"pdfGenerated":true,"visualInspection":"PENDING"},"at":"2026-12-05T14:42:15.880Z","runId":47531864353,"jobId":145710623493,"head":"705830eb155f93e75c51a8ebf52b1dac917228fb"}
