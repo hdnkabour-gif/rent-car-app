@@ -20,7 +20,7 @@ Application base: a7d05d65d86ea9ca3c74ed626213a7a21b82fc57. Only synthetic UAT h
 | RC-UAT-12 | العودة العادية | عقد مكتمل، عداد 10000 | أرجع عند الموعد، سجل 10300 وحالة السيارة | تسوية صحيحة؛ فرق 300km؛ توفر بعد إجراءات الفحص المعتمدة | P1 | PASS | RC12 normal-return فرق300km، إجمالي900، inspection_pending |
 | RC-UAT-13 | تأخير العودة | عودة بعد الموعد | اختر المدير ساعة/نصف يوم/يوم حسب السياسة | لا رسوم تلقائية غير معتمدة؛ مبلغ وسبب وأثر تدقيق | P0 | PARTIAL | RC13 ساعة بقرار مدير ورفض موظف؛ نصف يوم/يوم والتدقيق باقيان |
 | RC-UAT-14 | ضرر أو خصم | ضمان 2000؛ ضرر وهمي 300 | اعتمد خصماً ثم رد الباقي وفق السياسة | رد 1700؛ سبب ودليل؛ لا خصم بدون إذن | P0 | PARTIAL | RC14 خصم300 ورد1700؛ رفض خصم غير مصرح/الدليل باقيان |
-| RC-UAT-15 | استرداد/اتجاه التحويل | قبض 900 ثم رد مصرح 300 | نفذ الاسترداد مرة ثم حاول تكراره | صافي 600؛ حركة عكسية صحيحة؛ لا رد مضاعف | P0 | PARTIAL | RC15 نقد900→600 ومنع التكرار؛ اتجاه التحويل البنكي غير مختبر |
+| RC-UAT-15 | استرداد/اتجاه التحويل | قبض 900 ثم رد مصرح 300 | نفذ الاسترداد مرة ثم حاول تكراره | صافي 600؛ حركة عكسية صحيحة؛ لا رد مضاعف | P0 | PASS | RC15 actual 900→600 and repeated refund rejected; exact-base CI transfer direction −1, reversal +1, signedCash0; concurrent refund one201/one409; run 46768580979 |
 | RC-UAT-16 | رد أكبر من المستحق | رصيد قابل للرد 300 | حاول رد 400 أو تعديل عقد من دور غير مصرح | رفض؛ السجل والنقد دون تغيير | P0 | PASS | RC16 استحقاق300، طلب400 مرفوض409، موظف403، دون تغيير |
 | RC-UAT-17 | إغلاق الصندوق | افتتاح 200، قبض 900، رد 300، دون ضمان نقدي | عد 800 وأغلق؛ افحص الفروقات | متوقع 800؛ الفروقات موثقة؛ منع تعديل خفي | P0 | BLOCKED | RC17 المطابقة الحالية ناجحة؛ افتتاح200 غير مدعوم بنقطة API متحققة؛ اعتماد السياسة تم؛ تنفيذ Draft PR #45 واختباراته قيد المراجعة |
 | RC-UAT-18 | وثائق خاصة | عقد/صورة وهمية لعميل A | حاول فتح الملف بدون جلسة أو من سياق غير مصرح | منع الوصول؛ لا تسريب عبر رابط أو export | P0 | PASS | RC18 وثائق401/404/200 مع no-store |
@@ -43,3 +43,6 @@ Complete pending browser runs, record new evidence only, resolve secure key acce
 
 ## Checkpoint 35 — new targeted UI evidence
 Run 47531864353 job 145710623493 at 705830eb155f93e75c51a8ebf52b1dac917228fb: SUCCESS. 1 additional technical PASS record(s), not completed UAT scenarios. Source evidence: commercial-uat/evidence/ui-run-47531864353.jsonl. No production or release changes. Real restore still blocked. Verdict remains NO-GO.
+
+## Reconciled existing evidence — checkpoint 40
+Exact original CI run [46768580979](https://github.com/hdnkabour-gif/rent-car-app/actions/runs/46768580979) at a7d05d65d86ea9ca3c74ed626213a7a21b82fc57, job 143075793023, SUCCESS, inspected test source and named passing log records; no tests repeated. Promoted RC-UAT-15 based on combined already-executed UAT and exact-base CI. This is evidence reconciliation, not new execution. Remaining items not promoted. Commercial verdict remains NO-GO.
