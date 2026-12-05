@@ -1,0 +1,1 @@
+{"id":"RC-20-full-export-reconciliation","status":"PASS","scope":"API","at":"2026-12-04T18:50:34.355Z","evidence":{"csvRentalNetCents":60000,"csvDepositNetCents":30000,"csvDepositKeptCents":30000,"incomeCents":90000,"allReportTotalsMatch":true}}
