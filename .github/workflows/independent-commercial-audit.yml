@@ -1,14 +1,10 @@
 name: RC10 payment operation review
 on:
   push:
-    paths:
-      - 'server/**'
-      - '.github/workflows/independent-commercial-audit.yml'
     branches: ['astra/receipt-idempotency-20261205']
     paths:
       - '.github/workflows/independent-commercial-audit.yml'
       - 'server/**'
-      - 'web/**'
 permissions:
   contents: read
 jobs:
@@ -41,5 +37,13 @@ jobs:
       - run: createdb -h localhost -U fleetora_ci fleetora_ci_test
       - name: Typecheck
         run: npm run typecheck
-      - name: Affected payment form
-        run: npm run test -w @fleetora/web -- test/contracts.test.tsx -t 'manager keeps part of the deposit'
+      - name: PostgreSQL 18 client for encrypted restore
+        run: |
+          sudo install -d /usr/share/postgresql-common/pgdg
+          sudo curl -fsSL -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt noble-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list
+          sudo apt-get remove -y libpq-dev
+          sudo apt-get update && sudo apt-get install -y postgresql-client-18
+          echo /usr/lib/postgresql/18/bin >> "$GITHUB_PATH"
+      - name: New operation key migration and real encrypted restore
+        run: npm run test -w @fleetora/server -- test/payment-upgrade.test.ts
