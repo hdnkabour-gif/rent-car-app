@@ -1,0 +1,42 @@
+name: Independent commercial audit RC10
+on:
+  push:
+    branches: ['astra/independent-commercial-audit-20261205']
+    paths:
+      - '.github/workflows/independent-commercial-audit.yml'
+      - 'server/**'
+      - 'web/**'
+permissions:
+  contents: read
+jobs:
+  targeted:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:18.7
+        env:
+          POSTGRES_USER: fleetora_ci
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_DB: fleetora_ci_dev
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U fleetora_ci"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      DATABASE_URL: postgres://fleetora_ci@localhost:5432/fleetora_ci_dev
+      TEST_DATABASE_URL: postgres://fleetora_ci@localhost:5432/fleetora_ci_test
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: createdb -h localhost -U fleetora_ci fleetora_ci_test
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Independent partial receipt replay acceptance
+        run: npm run test -w @fleetora/server -- test/contracts.test.ts -t 'RC10 identical replay'

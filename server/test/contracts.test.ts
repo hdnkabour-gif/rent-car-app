@@ -62,6 +62,21 @@ afterAll(async () => {
   await ctx.pool.end();
 });
 
+describe('independent RC10 acceptance: partial receipt replay', () => {
+  it('RC10 identical replay of one partial receipt must not record the payment twice',async()=>{
+    const r=await reserve(car,at(0,0),at(2,23));
+    const k=(await checkout(employee,r.id).expect(201)).body.contract;
+    expect(k.totalCents).toBe(90000);
+    const receipt={kind:'rental',method:'cash',amountCents:30000,reference:'TEST-SINGLE-RECEIPT-001'};
+    const first=await employee.post(`/api/contracts/${k.id}/payments`).set(CSRF).send(receipt).expect(201);
+    expect(first.body.balances.paidCents).toBe(30000);
+    const replay=await employee.post(`/api/contracts/${k.id}/payments`).set(CSRF).send(receipt);
+    const ledger=(await ctx.pool.query("SELECT count(*)::int AS n,COALESCE(sum(amount_cents),0)::int AS amount FROM payments WHERE contract_id=$1 AND kind='rental'",[k.id])).rows[0];
+    console.log(JSON.stringify({test:'RC10-replay',first:first.status,replay:replay.status,ledger}));
+    expect(ledger).toEqual({n:1,amount:30000});
+  });
+});
+
 describe('check-out', () => {
   it('RC19 maintenance approval never bypasses checkout or inspection', async () => {
     await manager.post(`/api/vehicles/${car}/transitions`).set(CSRF).send({to:'maintenance',expectedStatus:'available',reason:'TEST workshop'}).expect(200);
