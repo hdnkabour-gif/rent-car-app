@@ -1,3 +1,4 @@
+import { createRunDatabase, dropRunDatabase, runDatabaseUrl } from '../src/db/target-guard.js';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, copyFile, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -8,13 +9,15 @@ import { describe, expect, it } from 'vitest';
 import { MIGRATIONS_DIR, migrate } from '../src/db/migrate.js';
 import { createApp } from '../src/app.js';
 import { createBackup, restoreBackup, verifyBackup, checkStoredFiles } from '../src/backup/backup.js';
-import { createUser, CSRF, loginAgent, RUN_DB, RUN_DB_URL, testConfig, TEST_STORAGE_DIR } from './helpers.js';
+import { createUser, CSRF, loginAgent, testConfig, TEST_STORAGE_DIR } from './helpers.js';
 
 // Isolated database created by global setup, never a client archive or production database.
 describe('RC17 historical upgrade and restore compatibility',()=>{
   it('upgrades 0020 without changing old closures, restores encrypted cash state and private files',async()=>{
-    const pool=new pg.Pool({connectionString:RUN_DB_URL,max:5});
     const maintenance=new pg.Pool({connectionString:process.env.TEST_DATABASE_URL,max:1});
+    const RUN_DB=await createRunDatabase(maintenance);
+    const RUN_DB_URL=runDatabaseUrl(process.env.TEST_DATABASE_URL!,RUN_DB);
+    const pool=new pg.Pool({connectionString:RUN_DB_URL,max:5});
     const root=await mkdtemp(path.join(tmpdir(),'fleetora-cash-upgrade-'));
     const legacy=path.join(root,'legacy');
     const restoredName=RUN_DB.replace(/_test$/,'_cash_restore_test');
@@ -37,7 +40,7 @@ describe('RC17 historical upgrade and restore compatibility',()=>{
       expect(await migrate(pool)).toEqual([]);
       const previous=(await pool.query("SELECT to_jsonb(c)-'opening_cash_cents'-'balance_known'-'supersedes_id'-'ledger_revision' AS row,opening_cash_cents,balance_known FROM cash_closings c WHERE id=$1",[old.id])).rows[0];
       expect(previous).toEqual({row:old,opening_cash_cents:null,balance_known:null});
-      const app=createApp({config:testConfig(),db:pool,logger:pino({level:'silent'})});
+      const app=createApp({config:testConfig({DATABASE_URL:RUN_DB_URL}),db:pool,logger:pino({level:'silent'})});
       const agent=await loginAgent(app,m.email,m.password);
       const endpoint='/api/cash/day?branchId='+branch;
       expect((await agent.get(endpoint).expect(200)).body).toMatchObject({balanceKnown:false,openingCashCents:null});
@@ -97,7 +100,7 @@ describe('RC17 historical upgrade and restore compatibility',()=>{
     }finally{
       await maintenance.query('DROP DATABASE IF EXISTS "'+restoredName+'" WITH (FORCE)');
       if(roleCreated){await pool.query('DROP OWNED BY "'+role+'"');await pool.query('DROP ROLE "'+role+'"');}
-      await maintenance.end();await pool.end();await rm(root,{recursive:true,force:true});
+      await pool.end();await dropRunDatabase(maintenance,RUN_DB);await maintenance.end();await rm(root,{recursive:true,force:true});
     }
   },60000);
 });

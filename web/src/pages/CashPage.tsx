@@ -337,11 +337,12 @@ function ExpenseForm({ branchId, date, onDone }: { branchId: string; date: strin
   const [pendingId,setPendingId] = useState<string|null>(()=>{try{return sessionStorage.getItem(storageKey);}catch{return null;}});
   const pending=useRef(pendingId);
   const submitted=useRef<Record<string,unknown>|null>(null);
+  const [hasSubmitted,setHasSubmitted]=useState(false);
   const inFlight=useRef(false);
   const [uncertain,setUncertain]=useState(pendingId!==null);
   const recovery=useApi<{id:string;operationId:string}>(pendingId&&uncertain?`/cash/expenses/operations/${pendingId}?branchId=${branchId}`:null);
   const recovered=!!pendingId&&recovery.data?.operationId===pendingId;
-  const clear=()=>{sessionStorage.removeItem(storageKey);pending.current=null;submitted.current=null;setPendingId(null);setUncertain(false);};
+  const clear=()=>{sessionStorage.removeItem(storageKey);pending.current=null;submitted.current=null;setHasSubmitted(false);setPendingId(null);setUncertain(false);};
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const cents = parseMoney(amount);
@@ -359,7 +360,7 @@ function ExpenseForm({ branchId, date, onDone }: { branchId: string; date: strin
       pending.current=id;setPendingId(id);
       if(!submitted.current){
         const receipt = file ? await uploadFile<{ fileId: string }>('/cash/expenses/receipt', file) : null;
-        submitted.current={branchId,vehicleId:vehicleId||null,category,amountCents:cents,method,spentOn:date,supplier:supplier.trim()||null,reference:reference.trim()||null,receiptFileId:receipt?.fileId??null};
+        submitted.current={branchId,vehicleId:vehicleId||null,category,amountCents:cents,method,spentOn:date,supplier:supplier.trim()||null,reference:reference.trim()||null,receiptFileId:receipt?.fileId??null};setHasSubmitted(true);
       }
       sent=true;
       await api('/cash/expenses',{method:'POST',operationId:id,body:submitted.current});
@@ -379,7 +380,7 @@ function ExpenseForm({ branchId, date, onDone }: { branchId: string; date: strin
     }
   };
   if(recovered)return <div className="card"><p role="status">{t('exp.recovered')}</p><button type="button" className="btn" onClick={()=>{clear();setAmount('');setSupplier('');setReference('');setFile(null);onDone();}}>{t('k.paymentAcknowledge')}</button></div>;
-  const locked=busy||(uncertain&&submitted.current!==null);
+  const locked=busy||(uncertain && hasSubmitted);
   return (
     <form className="card" onSubmit={(e) => void submit(e)} aria-label={t('exp.add')}>
       <h2>{t('exp.add')}</h2>

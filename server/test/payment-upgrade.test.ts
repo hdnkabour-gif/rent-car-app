@@ -1,3 +1,4 @@
+import { createRunDatabase, dropRunDatabase, runDatabaseUrl } from '../src/db/target-guard.js';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, copyFile, readdir, rm, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -8,12 +9,14 @@ import { expect, it } from 'vitest';
 import { MIGRATIONS_DIR, migrate, applyRuntimeGrants } from '../src/db/migrate.js';
 import { createApp } from '../src/app.js';
 import { createBackup, restoreBackup, verifyBackup } from '../src/backup/backup.js';
-import { createUser, CSRF, loginAgent, RUN_DB, RUN_DB_URL, testConfig, TEST_STORAGE_DIR } from './helpers.js';
+import { createUser, CSRF, loginAgent, testConfig, TEST_STORAGE_DIR } from './helpers.js';
 
 // Real migration, encrypted archive and restore; all data is synthetic and local to this run.
 it('RC10 and expense upgrade preserve historical ledgers and refuse duplicate money after encrypted recovery', async () => {
-  const pool=new pg.Pool({connectionString:RUN_DB_URL,max:5});
   const maintenance=new pg.Pool({connectionString:process.env.TEST_DATABASE_URL,max:1});
+    const RUN_DB=await createRunDatabase(maintenance);
+    const RUN_DB_URL=runDatabaseUrl(process.env.TEST_DATABASE_URL!,RUN_DB);
+    const pool=new pg.Pool({connectionString:RUN_DB_URL,max:5});
   const root=await mkdtemp(path.join(tmpdir(),'fleetora-rc10-upgrade-'));
   const legacy=path.join(root,'legacy');
   const target=RUN_DB.replace(/_test$/,'_receipt_restore_test');
@@ -39,7 +42,7 @@ it('RC10 and expense upgrade preserve historical ledgers and refuse duplicate mo
     expect((await pool.query("SELECT to_jsonb(e)-'operation_id'-'operation_hash' AS row,operation_id,operation_hash FROM expenses e WHERE id=$1",[oldExpense.id])).rows[0]).toEqual({row:oldExpense,operation_id:null,operation_hash:null});
     expect(await migrate(pool)).toEqual([]);
     expect((await pool.query("SELECT to_jsonb(p)-'operation_id' AS row,operation_id FROM payments p WHERE id=$1",[old.id])).rows[0]).toEqual({row:old,operation_id:null});
-    const app=createApp({config:testConfig(),db:pool,logger:pino({level:'silent'})});
+    const app=createApp({config:testConfig({DATABASE_URL:RUN_DB_URL}),db:pool,logger:pino({level:'silent'})});
     const agent=await loginAgent(app,m.email,m.password);
     const endpoint='/api/contracts/'+k+'/payments', key=randomUUID();
     const body={kind:'rental',method:'cash',amountCents:30000,reference:'TEST new receipt'};
@@ -80,11 +83,11 @@ it('RC10 and expense upgrade preserve historical ledgers and refuse duplicate mo
       expect((await retryAgent.post('/api/cash/expenses').set(CSRF).set('Idempotency-Key',expKey).send(expBody).expect(200)).body).toMatchObject({id:expense.id,replayed:true});
       expect((await restored.query("SELECT count(*)::int n,sum(amount_cents)::int amount FROM expenses")).rows[0]).toEqual({n:2,amount:15000});
       expect((await restored.query("SELECT to_jsonb(e)-'operation_id'-'operation_hash' AS row FROM expenses e WHERE id=$1",[oldExpense.id])).rows[0].row).toEqual(oldExpense);
-      console.log(JSON.stringify({test:'expense-upgrade-restore',historicRowsPreserved:2,paymentRows:2,expenseRows:2,paidCents:50000,expensesCents:15000,replayAfterRestore:200,runtimeUniqueGuard:true}));
+      console.warn(JSON.stringify({test:'expense-upgrade-restore',historicRowsPreserved:2,paymentRows:2,expenseRows:2,paidCents:50000,expensesCents:15000,replayAfterRestore:200,runtimeUniqueGuard:true}));
     }finally{await restored.end();}
   }finally{
     await maintenance.query('DROP DATABASE IF EXISTS "'+target+'" WITH (FORCE)');
     if(roleCreated){await pool.query('DROP OWNED BY "'+role+'"');await pool.query('DROP ROLE "'+role+'"');}
-    await maintenance.end();await pool.end();await rm(root,{recursive:true,force:true});
+    await pool.end();await dropRunDatabase(maintenance,RUN_DB);await maintenance.end();await rm(root,{recursive:true,force:true});
   }
 },60000);

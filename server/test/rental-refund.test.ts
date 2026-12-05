@@ -336,7 +336,7 @@ it('AUDIT RC15 same partial refund retry must not pay twice while entitlement re
   const ledger=(await ctx.pool.query("SELECT count(*)::int n,coalesce(sum(amount_cents),0)::int total FROM payments WHERE contract_id=$1 AND kind='rental_refund'",[k.id])).rows[0];
   const balances=(await manager.get(`/api/contracts/${k.id}`).expect(200)).body.balances;
   const audit=await auditRows(ctx.pool,'payment.refund');
-  console.log(JSON.stringify({id:'RC15-partial-refund-replay',statuses:responses.map(x=>x.status).sort(),ledger,paidCents:balances.paidCents,overpaidCents:balances.overpaidCents,auditCount:audit.length}));
+  console.warn(JSON.stringify({id:'RC15-partial-refund-replay',statuses:responses.map(x=>x.status).sort(),ledger,paidCents:balances.paidCents,overpaidCents:balances.overpaidCents,auditCount:audit.length}));
   expect(ledger).toEqual({n:1,total:10000});
   expect(balances.paidCents).toBe(80000);
   expect(audit).toHaveLength(1);

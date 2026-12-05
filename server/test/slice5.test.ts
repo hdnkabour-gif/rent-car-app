@@ -171,7 +171,7 @@ describe('cash closing', () => {
     await expect(ctx.pool.query(`INSERT INTO cash_closings(id,branch_id,business_date,expected_cash_cents,counted_cash_cents,difference_cents,totals,notes,closed_by,supersedes_id,ledger_revision)
       VALUES ($1,$3,$4,0,0,0,'{}','TEST cycle',$5,$2,$6),($2,$3,$4,0,0,0,'{}','TEST cycle',$5,$1,$6)`,[x,y,rak,today(),actor,after.ledgerRevision])).rejects.toMatchObject({code:'23503'});
     expect((await ctx.pool.query('SELECT count(*)::int n FROM cash_closings')).rows[0].n).toBe(2);
-    console.log('RECOUNT-EVIDENCE',JSON.stringify({equalNet:20000,staleRefused:true,history:2,adjustments:1,finalCash:19000}));
+    console.warn('RECOUNT-EVIDENCE',JSON.stringify({equalNet:20000,staleRefused:true,history:2,adjustments:1,finalCash:19000}));
   });
 
   // Observe an actual PostgreSQL lock waiter, not just a slow HTTP response.
@@ -189,7 +189,7 @@ describe('cash closing', () => {
     let requestError: unknown;
     let finished = false;
     let waiting = false;
-    let finishedBeforeUnlock = false;
+    let finishedBeforeUnlock: boolean | undefined;
     try {
       await holder.query('BEGIN');
       const pid = (await holder.query('SELECT pg_backend_pid() AS pid')).rows[0].pid;
@@ -214,7 +214,7 @@ describe('cash closing', () => {
         await new Promise(resolve => setTimeout(resolve,100));
       }
       finishedBeforeUnlock = finished;
-      console.log('CASH-LOCK-BOUNDARY',JSON.stringify({kind,finishedBeforeUnlock,lockWaitSeen:waiting,statusBeforeUnlock:status}));
+      console.warn('CASH-LOCK-BOUNDARY',JSON.stringify({kind,finishedBeforeUnlock,lockWaitSeen:waiting,statusBeforeUnlock:status}));
     } finally {
       await holder.query('ROLLBACK');
       holder.release();
@@ -244,7 +244,7 @@ describe('cash closing', () => {
     expect(after).toMatchObject({expectedCashCents:10000,netAdjustmentsCents:0,closing:{countedCashCents:19000,changedSince:true}});
     expect((await ctx.pool.query('SELECT count(*)::int n FROM cash_adjustments')).rows[0].n).toBe(0);
     expect((await ctx.pool.query('SELECT count(*)::int n FROM expenses')).rows[0].n).toBe(2);
-    console.log('VARIANCE-BOUNDARY',JSON.stringify({adjustment:rejected.body.error.code,recount:recount.body.error.code,operationsContinue:true,expectedCashCents:after.expectedCashCents}));
+    console.warn('VARIANCE-BOUNDARY',JSON.stringify({adjustment:rejected.body.error.code,recount:recount.body.error.code,operationsContinue:true,expectedCashCents:after.expectedCashCents}));
   });
 
   it('RC17 continuity carries only calculated cash across skipped days and keeps operations running',async()=>{
@@ -431,7 +431,7 @@ describe('maintenance by km and date (BR-16)', () => {
     const pair=await Promise.all([submit(),submit()]);
     const records=(await manager.get(`/api/maintenance/vehicles/${car}`).expect(200)).body.records;
     const expenses=(await manager.get('/api/cash/expenses').expect(200)).body.items.filter((e:{category:string})=>e.category==='maintenance');
-    console.log('MAINTENANCE-REPLAY',JSON.stringify({statuses:pair.map(x=>x.status),records:records.length,expenses:expenses.length,amount:expenses.reduce((sum:number,e:{amountCents:number})=>sum+e.amountCents,0)}));
+    console.warn('MAINTENANCE-REPLAY',JSON.stringify({statuses:pair.map(x=>x.status),records:records.length,expenses:expenses.length,amount:expenses.reduce((sum:number,e:{amountCents:number})=>sum+e.amountCents,0)}));
     expect(pair.map(x=>x.status).sort()).toEqual([200,201]);
     expect(pair[0].body.id).toBe(pair[1].body.id);
     expect(pair[0].body.expenseId).toBe(pair[1].body.expenseId);
@@ -603,7 +603,7 @@ it('AUDIT RC-expense same operation retry must not post twice', async () => {
   const ledger=(await ctx.pool.query("SELECT count(*)::int n,coalesce(sum(amount_cents),0)::int total FROM expenses WHERE branch_id=$1 AND kind='expense'",[cas])).rows[0];
   const audit=await auditRows(ctx.pool,'expense.create');
   const cash=(await manager.get('/api/cash/day?branchId='+cas).expect(200)).body;
-  console.log(JSON.stringify({id:'RC-expense-replay',statuses:responses.map(x=>x.status).sort(),ledger,auditCount:audit.length,netCashMovementCents:cash.netCashMovementCents}));
+  console.warn(JSON.stringify({id:'RC-expense-replay',statuses:responses.map(x=>x.status).sort(),ledger,auditCount:audit.length,netCashMovementCents:cash.netCashMovementCents}));
   expect(ledger).toEqual({n:1,total:10000});
   expect(audit).toHaveLength(1);
   expect(cash.netCashMovementCents).toBe(-10000);

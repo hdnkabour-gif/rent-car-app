@@ -38,5 +38,6 @@ export default tseslint.config(
     languageOptions: { globals: globals.node },
     rules: { 'no-console': 'off' },
   },
+  { files: ['commercial-uat/**/*.mjs'], languageOptions: { globals: { ...globals.node, ...globals.browser } }, rules: { 'no-console': 'off' } },
   { files: ['server/tools/**/*.mjs'], languageOptions: { globals: globals.node }, rules: { 'no-console': 'off' } },
 );

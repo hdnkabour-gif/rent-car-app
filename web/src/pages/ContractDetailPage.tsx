@@ -485,6 +485,7 @@ function PaymentForm({
   });
   const pending = useRef(pendingId);
   const submittedPayload = useRef<string | null>(null);
+  const [hasSubmitted,setHasSubmitted]=useState(false);
   const recovered = pendingId !== null && confirmedOperations.includes(pendingId);
   const inFlight = useRef(false);
   const [uncertain, setUncertain] = useState(pendingId !== null);
@@ -492,7 +493,7 @@ function PaymentForm({
   const clearOperation = () => {
     try { sessionStorage.removeItem(storageKey); } catch { /* retry UUID still lives in this form */ }
     pending.current = null;
-    submittedPayload.current = null;
+    submittedPayload.current = null;setHasSubmitted(false);
     setPendingId(null);
     setUncertain(false);
   };
@@ -521,7 +522,7 @@ function PaymentForm({
         setError(t('k.paymentPending'));
         return;
       }
-      submittedPayload.current = canonical;
+      submittedPayload.current = canonical;setHasSubmitted(true);
       if (kind === 'rental_refund') {
         if (!refundReceiptId) throw new Error('Refund receipt missing');
         await api(`/contracts/${contractId}/payments/${refundReceiptId}/refund`, { method: 'POST', operationId: id, body: {method,amountCents:cents,reference:body.reference,reason:body.reason} });
@@ -545,7 +546,7 @@ function PaymentForm({
       <button type="button" className="btn btn-primary" onClick={() => { clearOperation(); onClose(); }}>{t('k.paymentAcknowledge')}</button>
     </div>
   );
-  const locked = busy || (uncertain && submittedPayload.current !== null);
+  const locked = busy || (uncertain && hasSubmitted);
   return (
     <form className="transition-form" onSubmit={submit} aria-label={title}>
       <h3>{title}</h3>
