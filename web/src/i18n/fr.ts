@@ -1299,6 +1299,13 @@ export const fr = {
   'res.error.maintenance_approval_required': "Accord du gérant requis.",
   'res.error.maintenance_confirmation_required': "Confirmez l’avertissement et indiquez un motif.",
   'res.error.maintenance_future_only': "Seule une réservation future est autorisée pendant la maintenance.",
+  'cash.opening': "Fond de caisse",
+  'cash.openingMissing': "Non renseigné",
+  'cash.netMovements': "Mouvements nets en espèces",
+  'cash.openingExpectedHint': "Fond de caisse + mouvements nets en espèces. Hors recettes non encaissées.",
+  'cash.openingHint': "Confirmez le montant physiquement présent au début de la journée. Ce montant n’est pas une recette. Aucun report automatique.",
+  'cash.confirmOpening': "Confirmer le fond de caisse",
+  'cash.alreadyOpened': "Le fond de caisse est déjà enregistré.",
 };
 
 export type MessageKey = keyof typeof fr;

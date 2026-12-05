@@ -106,7 +106,11 @@ export async function dayTotals(db: Queryable, branchId: string, date: string) {
     movements.push({ at: e.created_at, source: 'expense', kind: e.kind === 'reversal' ? 'reversal:expense' : `expense:${e.category}`, method: e.method, amountCents: amount, signedCashCents: cash, direction: -sign, label: e.supplier, by: e.by });
   }
   movements.sort((a, b) => a.at.getTime() - b.at.getTime());
-  return { totals: t, expectedCashCents: expectedCash, movements };
+  const opening = (await db.query<{ amount_cents: string; reason: string; opened_at: Date; by: string }>(
+    `SELECT o.amount_cents, o.reason, o.opened_at, u.full_name AS by FROM cash_openings o JOIN users u ON u.id = o.opened_by WHERE o.branch_id = $1 AND o.business_date = $2::date`, [branchId, date],
+  )).rows[0];
+  const openingCashCents = opening ? Number(opening.amount_cents) : null;
+  return { totals: t, openingCashCents, opening: opening ? { amountCents: openingCashCents, reason: opening.reason, at: opening.opened_at, by: opening.by } : null, netCashMovementCents: expectedCash, expectedCashCents: expectedCash + (openingCashCents ?? 0), movements };
 }
 
 export function cashRouter(db: Db, config: AppConfig, storage: FileStorage): Router {
@@ -231,10 +235,26 @@ export function cashRouter(db: Db, config: AppConfig, storage: FileStorage): Rou
       date,
       ...day,
       closing: closing
-        ? { expectedCashCents: Number(closing.expected_cash_cents), countedCashCents: Number(closing.counted_cash_cents), differenceCents: Number(closing.difference_cents), notes: closing.notes, at: closing.closed_at, by: closing.by,
+        ? { openingCashCents: closing.opening_cash_cents === null ? null : Number(closing.opening_cash_cents), expectedCashCents: Number(closing.expected_cash_cents), countedCashCents: Number(closing.counted_cash_cents), differenceCents: Number(closing.difference_cents), notes: closing.notes, at: closing.closed_at, by: closing.by,
             changedSince: Number(closing.expected_cash_cents) !== day.expectedCashCents }
         : null,
     });
+  });
+
+  r.post('/open', requirePermission(db, 'cash.close'), async (req, res) => {
+    const b = parseBody(z.object({ branchId: z.uuid(), date: isoDate, amountCents: z.number().int().min(0).max(10_000_000_000), reason: z.string().trim().min(3).max(500) }).strict(), req);
+    const auth = res.locals.auth!;
+    if (auth.user.role !== 'manager') throw new AppError(403, 'forbidden', 'Only the manager can confirm opening cash');
+    assertBranchInScope(auth, b.branchId);
+    if (b.date !== (await today())) throw new AppError(400, 'validation_failed', 'Only the current business day can be opened');
+    await withTransaction(db, async (tx) => {
+      await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`cash:${b.branchId}:${b.date}`]);
+      if ((await tx.query('SELECT 1 FROM cash_closings WHERE branch_id = $1 AND business_date = $2', [b.branchId, b.date])).rowCount) throw new AppError(409, 'already_closed', 'This day is already closed');
+      if ((await tx.query('SELECT 1 FROM cash_openings WHERE branch_id = $1 AND business_date = $2', [b.branchId, b.date])).rowCount) throw new AppError(409, 'already_opened', 'Opening cash already recorded');
+      await tx.query('INSERT INTO cash_openings (branch_id, business_date, amount_cents, reason, opened_by) VALUES ($1,$2,$3,$4,$5)', [b.branchId,b.date,b.amountCents,b.reason,auth.user.id]);
+      await recordAudit(tx, { ...auditContext(req,res), action:'cash.open', targetType:'branch', targetId:b.branchId, metadata:{ date:b.date, amountCents:b.amountCents, reason:b.reason } });
+    });
+    res.status(201).json({ openingCashCents:b.amountCents });
   });
 
   r.post('/close', requirePermission(db, 'cash.close'), async (req, res) => {
@@ -251,11 +271,11 @@ export function cashRouter(db: Db, config: AppConfig, storage: FileStorage): Rou
       const diff = b.countedCashCents - day.expectedCashCents;
       if (diff !== 0 && !b.notes) throw new AppError(400, 'validation_failed', 'Explain the difference', [{ path: 'notes', message: 'Required' }]);
       await tx.query(
-        `INSERT INTO cash_closings (branch_id, business_date, expected_cash_cents, counted_cash_cents, difference_cents, totals, notes, closed_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-        [b.branchId, b.date, day.expectedCashCents, b.countedCashCents, diff, JSON.stringify(day.totals), b.notes, auth.user.id],
+        `INSERT INTO cash_closings (branch_id, business_date, expected_cash_cents, counted_cash_cents, difference_cents, totals, notes, closed_by, opening_cash_cents)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+        [b.branchId, b.date, day.expectedCashCents, b.countedCashCents, diff, JSON.stringify(day.totals), b.notes, auth.user.id, day.openingCashCents],
       );
-      await recordAudit(tx, { ...auditContext(req, res), action: 'cash.close', targetType: 'branch', targetId: b.branchId, metadata: { date: b.date, expectedCashCents: day.expectedCashCents, countedCashCents: b.countedCashCents, differenceCents: diff } });
+      await recordAudit(tx, { ...auditContext(req, res), action: 'cash.close', targetType: 'branch', targetId: b.branchId, metadata: { date: b.date, openingCashCents: day.openingCashCents, netCashMovementCents: day.netCashMovementCents, expectedCashCents: day.expectedCashCents, countedCashCents: b.countedCashCents, differenceCents: diff } });
       return { expectedCashCents: day.expectedCashCents, differenceCents: diff };
     });
     res.status(201).json(out);
@@ -274,7 +294,7 @@ export function cashRouter(db: Db, config: AppConfig, storage: FileStorage): Rou
         LEFT JOIN users u ON u.id = c.closed_by WHERE ${where.join(' AND ')} ORDER BY c.business_date DESC LIMIT 120`,
       params,
     );
-    res.json({ items: rows.map((c) => ({ id: c.id, date: c.d, branch: { id: c.branch_id, name: c.branch_name }, expectedCashCents: Number(c.expected_cash_cents), countedCashCents: Number(c.counted_cash_cents), differenceCents: Number(c.difference_cents), notes: c.notes, at: c.closed_at, by: c.by })) });
+    res.json({ items: rows.map((c) => ({ id: c.id, date: c.d, branch: { id: c.branch_id, name: c.branch_name }, openingCashCents: c.opening_cash_cents === null ? null : Number(c.opening_cash_cents), expectedCashCents: Number(c.expected_cash_cents), countedCashCents: Number(c.counted_cash_cents), differenceCents: Number(c.difference_cents), notes: c.notes, at: c.closed_at, by: c.by })) });
   });
 
   return r;

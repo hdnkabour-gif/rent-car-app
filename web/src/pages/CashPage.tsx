@@ -19,6 +19,9 @@ interface Day {
   date: string;
   totals: { rental: ByMethod; depositIn: ByMethod; depositOut: ByMethod; depositKept: ByMethod; expenses: ByMethod };
   expectedCashCents: number;
+  openingCashCents?: number | null;
+  netCashMovementCents?: number;
+  opening?: { amountCents: number; reason: string; at: string; by: string } | null;
   movements: Array<{ at: string; source: string; kind: string; method: Method; amountCents: number; signedCashCents: number; direction: number; label: string | null; by: string | null }>;
   closing: { expectedCashCents: number; countedCashCents: number; differenceCents: number; notes: string | null; at: string; by: string | null; changedSince: boolean } | null;
 }
@@ -48,7 +51,7 @@ export function CashPage() {
 }
 
 function Cash({ branches }: { branches: Branch[] }) {
-  const { can } = useAuth();
+  const { can, me } = useAuth();
   const { t, lang, formatDateTime } = useI18n();
   const [branchId, setBranchId] = useState(branches[0]!.id);
   const [date, setDate] = useState(todayCasa());
@@ -109,8 +112,12 @@ function Cash({ branches }: { branches: Branch[] }) {
           <div className="card cash-hero">
             <span className="muted small">{t('cash.expected')}</span>
             <strong className="cash-big">{m(day.data.expectedCashCents)}</strong>
-            <span className="small muted">{t('cash.expectedHint')}</span>
+            <span className="small muted">{t('cash.openingExpectedHint')}</span>
+            <span>{t('cash.opening')}: {day.data.openingCashCents == null ? t('cash.openingMissing') : m(day.data.openingCashCents)}</span>
+            <span>{t('cash.netMovements')}: {m(day.data.netCashMovementCents ?? day.data.expectedCashCents)}</span>
+            {day.data.opening && <span className="small muted">{day.data.opening.by} · {formatDateTime(day.data.opening.at)} · {day.data.opening.reason}</span>}
           </div>
+          {!day.data.closing && day.data.openingCashCents == null && date === todayCasa() && me?.user.role === 'manager' && can('cash.close') && <OpeningCard key={`${branchId}:${date}`} branchId={branchId} date={date} onDone={() => reloadAll(t('common.saved'))} />}
           <div className="card">
             <h2>{t('cash.byMethod')}</h2>
             <div className="table-wrap">
@@ -194,6 +201,18 @@ function Cash({ branches }: { branches: Branch[] }) {
       )}
     </section>
   );
+}
+
+function OpeningCard({branchId,date,onDone}:{branchId:string;date:string;onDone:()=>void}) {
+  const {t}=useI18n();
+  const [amount,setAmount]=useState('');
+  const [reason,setReason]=useState('');
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState<string|null>(null);
+  const cents=parseMoney(amount);
+  const valid=cents!==null && Number.isSafeInteger(cents) && cents>=0 && cents<=10_000_000_000 && reason.trim().length>=3;
+  const submit=async(e:FormEvent)=>{e.preventDefault();if(!valid||busy)return;setBusy(true);setError(null);try{await api('/cash/open',{method:'POST',body:{branchId,date,amountCents:cents,reason:reason.trim()}});onDone();}catch(err){setError(err instanceof ApiError && err.code==='already_opened'?t('cash.alreadyOpened'):t(errorKey(err)));}finally{setBusy(false);}};
+  return <form className="card" onSubmit={e=>void submit(e)} aria-label={t('cash.opening')}><h2>{t('cash.opening')}</h2><p className="muted">{t('cash.openingHint')}</p><label className="field"><span>{t('cash.opening')}</span><input inputMode="decimal" dir="ltr" value={amount} onChange={e=>setAmount(e.target.value)} /></label><label className="field"><span>{t('cash.notes')}</span><input maxLength={500} value={reason} onChange={e=>setReason(e.target.value)} /></label>{error&&<p className="alert alert-error" role="alert">{error}</p>}<div className="actions"><button type="submit" className="btn btn-primary" disabled={!valid||busy}>{t('cash.confirmOpening')}</button></div></form>;
 }
 
 function ClosingCard({ day, branchId, canClose, onDone }: { day: Day; branchId: string; canClose: boolean; onDone: () => void }) {

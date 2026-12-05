@@ -1301,4 +1301,11 @@ export const ar: Record<MessageKey, string> = {
   'res.error.maintenance_approval_required': "موافقة المدير مطلوبة.",
   'res.error.maintenance_confirmation_required': "أكد التحذير وأدخل السبب.",
   'res.error.maintenance_future_only': "لا يسمح أثناء الصيانة إلا بالحجز المستقبلي.",
+  'cash.opening': "الرصيد الافتتاحي للصندوق",
+  'cash.openingMissing': "غير مسجل",
+  'cash.netMovements': "صافي الحركات النقدية",
+  'cash.openingExpectedHint': "الرصيد الافتتاحي زائد صافي الحركات النقدية. لا يشمل المقبوضات غير النقدية.",
+  'cash.openingHint': "أكد المبلغ النقدي الموجود فعلياً في بداية اليوم. ليس إيراداً ولا يُرحّل تلقائياً.",
+  'cash.confirmOpening': "تأكيد الرصيد الافتتاحي",
+  'cash.alreadyOpened': "تم تسجيل الرصيد الافتتاحي مسبقاً.",
 };

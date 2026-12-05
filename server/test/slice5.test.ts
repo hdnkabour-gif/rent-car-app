@@ -127,6 +127,31 @@ describe('expenses', () => {
 });
 
 describe('cash closing', () => {
+  it('RC17 opening float is independent of receipts, immutable and scoped', async () => {
+    const open = (amountCents:number, branchId=cas, date=today())=>({branchId,date,amountCents,reason:'Counted physical cash'});
+    const dayUrl = `/api/cash/day?branchId=${cas}`;
+    expect((await employee.get(dayUrl).expect(200)).body.openingCashCents).toBeNull();
+    await employee.post('/api/cash/open').set(CSRF).send(open(20000)).expect(403);
+    await manager.post('/api/cash/open').set(CSRF).send(open(-1)).expect(400);
+    await manager.post('/api/cash/open').set(CSRF).send(open(1.5)).expect(400);
+    await manager.post('/api/cash/open').set(CSRF).send(open(20000,cas,at(1).slice(0,10))).expect(400);
+    const attempts=await Promise.all([manager.post('/api/cash/open').set(CSRF).send(open(20000)),manager.post('/api/cash/open').set(CSRF).send(open(20000))]);
+    expect(attempts.map(r=>r.status).sort()).toEqual([201,409]);
+    await openContract([{kind:'rental',method:'cash',amountCents:90000},{kind:'deposit_in',method:'cheque',amountCents:200000,reference:'TEST'}]);
+    await employee.post('/api/cash/expenses').set(CSRF).send({branchId:cas,category:'washing',amountCents:30000,method:'cash'}).expect(201);
+    const day=(await employee.get(dayUrl).expect(200)).body;
+    expect(day).toMatchObject({openingCashCents:20000,netCashMovementCents:60000,expectedCashCents:80000,totals:{rental:{cash:90000},depositIn:{cheque:200000}}});
+    expect((await manager.get(`/api/cash/day?branchId=${rak}`).expect(200)).body.openingCashCents).toBeNull();
+    await manager.post('/api/cash/open').set(CSRF).send(open(0,rak)).expect(201);
+    expect((await manager.get(`/api/cash/day?branchId=${rak}`).expect(200)).body.openingCashCents).toBe(0);
+    await manager.post('/api/cash/close').set(CSRF).send({branchId:cas,date:today(),countedCashCents:79000}).expect(400);
+    await manager.post('/api/cash/close').set(CSRF).send({branchId:cas,date:today(),countedCashCents:79000,notes:'Missing 10 MAD'}).expect(201);
+    const closed=(await employee.get(dayUrl).expect(200)).body.closing;
+    expect(closed).toMatchObject({openingCashCents:20000,expectedCashCents:80000,countedCashCents:79000,differenceCents:-1000});
+    await manager.post('/api/cash/open').set(CSRF).send(open(20000)).expect(409);
+    await expect(ctx.pool.query('UPDATE cash_openings SET amount_cents=0 WHERE branch_id=$1',[cas])).rejects.toThrow(/append-only/);
+    expect(await auditRows(ctx.pool,'cash.open')).toHaveLength(2);
+  });
   it('expected cash = cash in − cash out; cheques and cards apart; closing once, with a reason for any difference', async () => {
     const k = await openContract([
       { kind: 'rental', method: 'cash', amountCents: 50000 },
