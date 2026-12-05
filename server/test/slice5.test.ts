@@ -128,6 +128,44 @@ describe('expenses', () => {
 });
 
 describe('cash closing', () => {
+  it('RECOUNT equal-net changes invalidate old count; explicit retry-safe new count preserves history and reconciles once',async()=>{
+    const contract=await openContract();
+    const url='/api/cash/day?branchId='+cas;
+    await manager.post('/api/cash/open').set(CSRF).send({branchId:cas,date:today(),amountCents:20000,reason:'TEST opening'}).expect(201);
+    await manager.post('/api/cash/close').set(CSRF).send({branchId:cas,date:today(),countedCashCents:19000,notes:'TEST first count'}).expect(201);
+    const before=(await manager.get(url).expect(200)).body;
+    const old=before.review.lastCount.id;
+    await employee.post('/api/cash/expenses').set(CSRF).set('Idempotency-Key',randomUUID()).send({branchId:cas,category:'parking',amountCents:5000,method:'cash'}).expect(201);
+    await employee.post('/api/contracts/'+contract.id+'/payments').set(CSRF).set('Idempotency-Key',randomUUID()).send({kind:'rental',method:'cash',amountCents:5000}).expect(201);
+    const after=(await manager.get(url).expect(200)).body;
+    expect(after.expectedCashCents).toBe(20000);
+    expect(after.ledgerRevision).not.toBe(before.ledgerRevision);
+    expect(after.closing.changedSince).toBe(true);
+    const adjust={id:randomUUID(),branchId:cas,kind:'variance',signedCents:-1000,reason:'TEST approved discrepancy',closingId:old};
+    await manager.post('/api/cash/adjustments').set(CSRF).send(adjust).expect(409);
+    const body={branchId:cas,date:today(),countedCashCents:19000,notes:'TEST recount after movements',supersedesId:old,operationId:randomUUID(),observedRevision:after.ledgerRevision};
+    await employee.post('/api/cash/close').set(CSRF).send(body).expect(403);
+    await manager.post('/api/cash/close').set(CSRF).send({...body,observedRevision:before.ledgerRevision}).expect(409);
+    const [one,two]=await Promise.all([manager.post('/api/cash/close').set(CSRF).send(body),manager.post('/api/cash/close').set(CSRF).send(body)]);
+    expect([one.status,two.status].sort()).toEqual([200,201]);
+    expect(one.body.countId).toBe(body.operationId);
+    await manager.post('/api/cash/close').set(CSRF).send({...body,operationId:randomUUID()}).expect(409);
+    await manager.post('/api/cash/close').set(CSRF).send({...body,countedCashCents:18000}).expect(409);
+    await manager.post('/api/cash/adjustments').set(CSRF).send(adjust).expect(409);
+    const latest=(await manager.get(url).expect(200)).body.review.lastCount;
+    expect(latest).toMatchObject({id:body.operationId,supersedesId:old,differenceCents:-1000});
+    const settle={...adjust,id:randomUUID(),closingId:latest.id};
+    await manager.post('/api/cash/adjustments').set(CSRF).send(settle).expect(201);
+    await manager.post('/api/cash/adjustments').set(CSRF).send(settle).expect(201);
+    await manager.post('/api/cash/adjustments').set(CSRF).send({...settle,id:randomUUID()}).expect(409);
+    expect((await manager.get(url).expect(200)).body.expectedCashCents).toBe(19000);
+    expect((await ctx.pool.query('SELECT count(*)::int n FROM cash_closings')).rows[0].n).toBe(2);
+    expect((await ctx.pool.query('SELECT count(*)::int n FROM cash_adjustments')).rows[0].n).toBe(1);
+    expect((await ctx.pool.query('SELECT counted_cash_cents::int AS counted FROM cash_closings WHERE id=$1',[old])).rows[0].counted).toBe(19000);
+    expect((await manager.get('/api/cash/closings?branchId='+cas).expect(200)).body.items).toHaveLength(2);
+    console.log('RECOUNT-EVIDENCE',JSON.stringify({equalNet:20000,staleRefused:true,history:2,adjustments:1,finalCash:19000}));
+  });
+
   // Observe an actual PostgreSQL lock waiter, not just a slow HTTP response.
   it.each(['expense','payment','maintenance','expense reversal','other branch'] as const)(
     'BOUNDARY cash lock serializes %s writes with a physical settlement', async (kind) => {

@@ -90,6 +90,7 @@ describe('migrations', () => {
       expect.objectContaining({ version: '0024', name: 'expense_operations' }),
       expect.objectContaining({ version: '0025', name: 'maintenance_operations' }),
       expect.objectContaining({ version: '0026', name: 'cash_ledger_lock' }),
+      expect.objectContaining({ version: '0027', name: 'cash_recounts' }),
     ]);
     const tables = await ctx.pool.query(
       `SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' ORDER BY table_name`,

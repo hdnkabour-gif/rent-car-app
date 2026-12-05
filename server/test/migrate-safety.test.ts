@@ -75,7 +75,7 @@ describe('migration safety', () => {
 
   it('every migration in the repository loads (no own transaction, unique versions)', async () => {
     const files = await loadMigrations();
-    expect(files.map((f) => f.version)).toEqual(['0001', '0002', '0003', '0004', '0005', '0006', '0007', '0008', '0009', '0010', '0011', '0012', '0013', '0014', '0015', '0016', '0017', '0018', '0019', '0020', '0021', '0022', '0023', '0024', '0025', '0026']);
+    expect(files.map((f) => f.version)).toEqual(['0001', '0002', '0003', '0004', '0005', '0006', '0007', '0008', '0009', '0010', '0011', '0012', '0013', '0014', '0015', '0016', '0017', '0018', '0019', '0020', '0021', '0022', '0023', '0024', '0025', '0026', '0027']);
   });
 
   it('RC-04: upgrading from 0017 preserves existing receipt expenses without authorizing unrelated scans', async () => {
@@ -104,7 +104,7 @@ describe('migration safety', () => {
           "INSERT INTO expenses (branch_id, category, amount_cents, method, spent_on, receipt_file_id, created_by) VALUES ($1, 'office', 1234, 'cash', CURRENT_DATE, $2, $3) RETURNING id",
           [branch, receipt, user],
         )).rows[0].id;
-        expect(await migrate(pool)).toEqual(['0018_expense_receipt_upload_claims', '0019_road_infractions', '0020_rental_refunds', '0021_cash_openings', '0022_cash_continuity', '0023_payment_operations', '0024_expense_operations', '0025_maintenance_operations', '0026_cash_ledger_lock']);
+        expect(await migrate(pool)).toEqual(['0018_expense_receipt_upload_claims', '0019_road_infractions', '0020_rental_refunds', '0021_cash_openings', '0022_cash_continuity', '0023_payment_operations', '0024_expense_operations', '0025_maintenance_operations', '0026_cash_ledger_lock', '0027_cash_recounts']);
         const claims = await pool.query('SELECT file_id, uploaded_by FROM expense_receipt_upload_claims');
         expect(claims.rows).toEqual([{ file_id: receipt, uploaded_by: user }]);
         expect(claims.rows.some((x) => x.file_id === unrelatedScan)).toBe(false);
@@ -134,7 +134,7 @@ describe('migration safety', () => {
       const cols = await historicalColumns(pool, tables);
       const before = await fingerprint(pool, tables, cols);
 
-      expect(await migrate(pool)).toEqual(['0011_vehicle_reference_catalog', '0012_customer_intake', '0013_customer_merge_links', '0014_intake_visual_fingerprint', '0015_intake_document_reviews', '0016_document_review_separation', '0017_offsite_backups_drills', '0018_expense_receipt_upload_claims', '0019_road_infractions', '0020_rental_refunds', '0021_cash_openings', '0022_cash_continuity', '0023_payment_operations', '0024_expense_operations', '0025_maintenance_operations', '0026_cash_ledger_lock']);
+      expect(await migrate(pool)).toEqual(['0011_vehicle_reference_catalog', '0012_customer_intake', '0013_customer_merge_links', '0014_intake_visual_fingerprint', '0015_intake_document_reviews', '0016_document_review_separation', '0017_offsite_backups_drills', '0018_expense_receipt_upload_claims', '0019_road_infractions', '0020_rental_refunds', '0021_cash_openings', '0022_cash_continuity', '0023_payment_operations', '0024_expense_operations', '0025_maintenance_operations', '0026_cash_ledger_lock', '0027_cash_recounts']);
       expect(await fingerprint(pool, tables, cols)).toEqual(before);
       expect((await pool.query(`SELECT catalog_model_id, catalog_generation_id, catalog_engine_id FROM vehicles`)).rows).toEqual([
         { catalog_model_id: null, catalog_generation_id: null, catalog_engine_id: null },
@@ -154,7 +154,7 @@ describe('migration safety', () => {
       expect(left.rows[0].n).toBe(0);
       expect((await pool.query(`SELECT count(*)::int AS n FROM information_schema.columns WHERE table_name = 'vehicles' AND column_name LIKE 'catalog\\_%'`)).rows[0].n).toBe(0);
       await pool.query(`DROP TRIGGER fail_0011 ON schema_migrations`);
-      expect(await migrate(pool)).toEqual(['0011_vehicle_reference_catalog', '0012_customer_intake', '0013_customer_merge_links', '0014_intake_visual_fingerprint', '0015_intake_document_reviews', '0016_document_review_separation', '0017_offsite_backups_drills', '0018_expense_receipt_upload_claims', '0019_road_infractions', '0020_rental_refunds', '0021_cash_openings', '0022_cash_continuity', '0023_payment_operations', '0024_expense_operations', '0025_maintenance_operations', '0026_cash_ledger_lock']);
+      expect(await migrate(pool)).toEqual(['0011_vehicle_reference_catalog', '0012_customer_intake', '0013_customer_merge_links', '0014_intake_visual_fingerprint', '0015_intake_document_reviews', '0016_document_review_separation', '0017_offsite_backups_drills', '0018_expense_receipt_upload_claims', '0019_road_infractions', '0020_rental_refunds', '0021_cash_openings', '0022_cash_continuity', '0023_payment_operations', '0024_expense_operations', '0025_maintenance_operations', '0026_cash_ledger_lock', '0027_cash_recounts']);
     });
   });
 
@@ -269,7 +269,7 @@ describe('migration safety', () => {
       const dayBefore = totals;
       expect(dayBefore.expectedCashCents).toBe(20000 + 50000 - 50000 + 50000 - 35000); // the kept 150.00 stays in the drawer
 
-      expect(await migrate(pool)).toEqual(['0020_rental_refunds', '0021_cash_openings', '0022_cash_continuity', '0023_payment_operations', '0024_expense_operations', '0025_maintenance_operations', '0026_cash_ledger_lock']);
+      expect(await migrate(pool)).toEqual(['0020_rental_refunds', '0021_cash_openings', '0022_cash_continuity', '0023_payment_operations', '0024_expense_operations', '0025_maintenance_operations', '0026_cash_ledger_lock', '0027_cash_recounts']);
 
       expect(await snap()).toEqual(before);                                           // no existing row changed (files, grants, closings…)
       const dayAfter = await dayTotals(pool, b, day);
