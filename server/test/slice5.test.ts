@@ -352,3 +352,17 @@ describe('home screen, vehicle first (fleet overview)', () => {
     expect((await manager.get('/api/fleet/overview').expect(200)).body.total).toBe(3);
   });
 });
+
+it('AUDIT RC-expense same operation retry must not post twice', async () => {
+  const key=randomUUID();
+  const body={branchId:cas,vehicleId:car,category:'fuel',amountCents:10000,method:'cash',supplier:'TEST station'};
+  const send=()=>employee.post('/api/cash/expenses').set(CSRF).set('Idempotency-Key',key).send(body);
+  const responses=await Promise.all([send(),send()]);
+  const ledger=(await ctx.pool.query("SELECT count(*)::int n,coalesce(sum(amount_cents),0)::int total FROM expenses WHERE branch_id=$1 AND kind='expense'",[cas])).rows[0];
+  const audit=await auditRows(ctx.pool,'expense.create');
+  const cash=(await manager.get('/api/cash/day?branchId='+cas).expect(200)).body;
+  console.log(JSON.stringify({id:'RC-expense-replay',statuses:responses.map(x=>x.status).sort(),ledger,auditCount:audit.length,netCashMovementCents:cash.netCashMovementCents}));
+  expect(ledger).toEqual({n:1,total:10000});
+  expect(audit).toHaveLength(1);
+  expect(cash.netCashMovementCents).toBe(-10000);
+});
