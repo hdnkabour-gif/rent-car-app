@@ -11,3 +11,18 @@ ALTER TABLE cash_closings DROP CONSTRAINT cash_closings_branch_id_business_date_
 CREATE UNIQUE INDEX cash_closings_one_root ON cash_closings(branch_id,business_date) WHERE supersedes_id IS NULL;
 CREATE UNIQUE INDEX cash_closings_one_successor ON cash_closings(supersedes_id) WHERE supersedes_id IS NOT NULL;
 CREATE INDEX cash_closings_branch_history ON cash_closings(branch_id,business_date DESC);
+
+-- Reject a successor whose predecessor is not already present. The self FK alone
+-- is insufficient for a cyclic multi-row INSERT. The API normally owns this lock.
+CREATE FUNCTION guard_cash_count_chain() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  PERFORM pg_advisory_xact_lock(hashtext('cash-continuity:' || NEW.branch_id::text));
+  IF NEW.supersedes_id IS NOT NULL AND NOT EXISTS (
+    SELECT 1 FROM cash_closings c WHERE c.id=NEW.supersedes_id AND c.branch_id=NEW.branch_id AND c.business_date=NEW.business_date
+  ) THEN
+    RAISE EXCEPTION 'Cash count predecessor must already exist in the same branch and day' USING ERRCODE='23503';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+CREATE TRIGGER cash_count_chain_guard BEFORE INSERT ON cash_closings FOR EACH ROW EXECUTE FUNCTION guard_cash_count_chain();

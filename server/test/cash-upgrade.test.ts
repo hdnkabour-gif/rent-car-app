@@ -47,6 +47,10 @@ describe('RC17 historical upgrade and restore compatibility',()=>{
       await agent.post('/api/cash/expenses').set(CSRF).set('Idempotency-Key',randomUUID()).send({branchId:branch,category:'parking',amountCents:5000,method:'cash'}).expect(201);
       const before=(await agent.get(endpoint).expect(200)).body;
       expect(before).toMatchObject({openingCashCents:20000,expectedCashCents:25000,netCashMovementCents:-5000,netAdjustmentsCents:10000,review:{cadence:'weekly'}});
+      await agent.post('/api/cash/close').set(CSRF).send({branchId:branch,date:today,countedCashCents:25000}).expect(201);
+      const rootCount=(await agent.get(endpoint).expect(200)).body;
+      const recount={branchId:branch,date:today,countedCashCents:25000,notes:'TEST verified second count',supersedesId:rootCount.review.lastCount.id,operationId:randomUUID(),observedRevision:rootCount.ledgerRevision};
+      await agent.post('/api/cash/close').set(CSRF).send(recount).expect(201);
       const customer=(await agent.post('/api/customers').set(CSRF).send({fullName:'TEST Upgrade Client',phone:'0600000001'}).expect(201)).body.customer.id;
       const pdf=Buffer.from('%PDF-1.4\n% synthetic private document\n');
       await agent.post('/api/customers/'+customer+'/documents?kind=passport').set(CSRF).set('Content-Type','application/pdf').send(pdf).expect(201);
@@ -69,7 +73,7 @@ describe('RC17 historical upgrade and restore compatibility',()=>{
       const saved=await createBackup({databaseUrl:RUN_DB_URL,storageDir:TEST_STORAGE_DIR,backupRoot:path.join(root,'backups'),passphrase});
       expect(saved.manifest.problems).toEqual([]);
       expect(saved.manifest.migrations.at(-1)).toBe('0027_cash_recounts');
-      expect(saved.manifest.tables).toMatchObject({cash_openings:1,cash_review_settings:2,cash_adjustments:1,cash_closings:1});
+      expect(saved.manifest.tables).toMatchObject({cash_openings:1,cash_review_settings:2,cash_adjustments:1,cash_closings:3});
       expect(saved.manifest.files).toHaveLength(1);
       expect((await verifyBackup(saved.dir,passphrase)).problems).toEqual([]);
       await maintenance.query('CREATE DATABASE "'+restoredName+'"');
@@ -81,6 +85,11 @@ describe('RC17 historical upgrade and restore compatibility',()=>{
         const restoredAgent=await loginAgent(restoredApp,m.email,m.password);
         const day=(await restoredAgent.get(endpoint).expect(200)).body;
         expect(day).toMatchObject({openingCashCents:20000,expectedCashCents:25000,netCashMovementCents:-5000,netAdjustmentsCents:10000,review:{cadence:'manual'}});
+        expect(day.review.lastCount).toMatchObject({id:recount.operationId,supersedesId:recount.supersedesId,countedCashCents:25000});
+        expect(day.ledgerRevision).toBe(recount.observedRevision);
+        await restoredAgent.post('/api/cash/close').set(CSRF).send(recount).expect(200);
+        await restoredAgent.post('/api/cash/close').set(CSRF).send({...recount,operationId:randomUUID()}).expect(409);
+        expect((await restoredAgent.get('/api/cash/closings?branchId='+branch).expect(200)).body.items).toHaveLength(3);
         expect(await checkStoredFiles(restored,storage)).toEqual([]);
         expect((await restored.query("SELECT to_jsonb(c)-'opening_cash_cents'-'balance_known'-'supersedes_id'-'ledger_revision' AS row FROM cash_closings c WHERE id=$1",[old.id])).rows[0].row).toEqual(old);
         await expect(restored.query('DELETE FROM cash_adjustments')).rejects.toThrow(/append-only/);

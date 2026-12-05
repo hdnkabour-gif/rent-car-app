@@ -145,6 +145,9 @@ describe('cash closing', () => {
     await manager.post('/api/cash/adjustments').set(CSRF).send(adjust).expect(409);
     const body={branchId:cas,date:today(),countedCashCents:19000,notes:'TEST recount after movements',supersedesId:old,operationId:randomUUID(),observedRevision:after.ledgerRevision};
     await employee.post('/api/cash/close').set(CSRF).send(body).expect(403);
+    const emp=(await ctx.pool.query("SELECT id FROM users WHERE email='e@example.test'")).rows[0].id;
+    await manager.put('/api/users/'+emp+'/grants').set(CSRF).send({permissions:['cash.close']}).expect(204);
+    await employee.post('/api/cash/close').set(CSRF).send(body).expect(403);
     await manager.post('/api/cash/close').set(CSRF).send({...body,observedRevision:before.ledgerRevision}).expect(409);
     const [one,two]=await Promise.all([manager.post('/api/cash/close').set(CSRF).send(body),manager.post('/api/cash/close').set(CSRF).send(body)]);
     expect([one.status,two.status].sort()).toEqual([200,201]);
@@ -163,6 +166,11 @@ describe('cash closing', () => {
     expect((await ctx.pool.query('SELECT count(*)::int n FROM cash_adjustments')).rows[0].n).toBe(1);
     expect((await ctx.pool.query('SELECT counted_cash_cents::int AS counted FROM cash_closings WHERE id=$1',[old])).rows[0].counted).toBe(19000);
     expect((await manager.get('/api/cash/closings?branchId='+cas).expect(200)).body.items).toHaveLength(2);
+    const actor=(await ctx.pool.query("SELECT id FROM users WHERE email='m@example.test'")).rows[0].id;
+    const x=randomUUID(),y=randomUUID();
+    await expect(ctx.pool.query(`INSERT INTO cash_closings(id,branch_id,business_date,expected_cash_cents,counted_cash_cents,difference_cents,totals,notes,closed_by,supersedes_id,ledger_revision)
+      VALUES ($1,$3,$4,0,0,0,'{}','TEST cycle',$5,$2,$6),($2,$3,$4,0,0,0,'{}','TEST cycle',$5,$1,$6)`,[x,y,rak,today(),actor,after.ledgerRevision])).rejects.toMatchObject({code:'23503'});
+    expect((await ctx.pool.query('SELECT count(*)::int n FROM cash_closings')).rows[0].n).toBe(2);
     console.log('RECOUNT-EVIDENCE',JSON.stringify({equalNet:20000,staleRefused:true,history:2,adjustments:1,finalCash:19000}));
   });
 

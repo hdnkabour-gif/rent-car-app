@@ -151,7 +151,7 @@ export async function dayTotals(db: Queryable, branchId: string, date: string) {
   if (![expectedCashCents, expectedCash, netAdjustmentsCents, openingCashCents ?? 0].every(Number.isSafeInteger)) throw new Error('Cash amount exceeds safe integer range');
   // The three source ledgers are append-only. Their per-source counts cannot return to an
   // older revision even when two new entries cancel monetarily. No PII in the revision.
-  const ledgerRevision = createHash('sha256').update(snapshot.ledger_revision).digest('hex');
+  const ledgerRevision = createHash('sha256').update(JSON.stringify([branchId,date,snapshot.ledger_revision])).digest('hex');
   return { ledgerRevision, totals:t, openingCashCents, balanceKnown:anchor !== null, openingSource:anchor ? (anchor.business_date===date?'initial':'carried') : 'unknown', opening:anchor ? { amountCents:Number(anchor.amount_cents), reason:anchor.reason, at:anchor.opened_at, by:anchor.by, date:anchor.business_date } : null, netCashMovementCents:expectedCash, netAdjustmentsCents, expectedCashCents, movements, adjustments };
 
 }
