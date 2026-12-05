@@ -29,10 +29,14 @@ try {
  const login=async(user,width)=>{const p=await browser.newPage({viewport:{width,height:900}});p.on('pageerror',e=>errors.push(e.message));await p.route('**/*',route=>new URL(route.request().url()).hostname==='127.0.0.1'?route.continue():route.abort());await p.goto(origin+'/login');await p.locator('input[name=email]').fill(user.email);await p.locator('input[name=password]').fill(user.password);await p.locator('button[type=submit]').click();await p.locator('input[name=password]').waitFor({state:'detached'});await p.locator('main').waitFor();return p;};
  const submit=async(p,button,path,method,status)=>{const [response]=await Promise.all([p.waitForResponse(r=>new URL(r.url()).pathname===path&&r.request().method()===method),button.click()]);assert.equal(response.status(),status,await response.text());};
  const get=async(b)=>(await api.get('/api/cash/day?branchId='+b).expect(200)).body;
- const page=await login(manager,1440);await page.goto(origin+'/cash');
+ const page=await login(manager,1440);
+ page.on('response',async r=>{if(!r.url().includes('/api/cash/day'))return;try{const v=await r.json();console.log(JSON.stringify({diagnostic:'day-response',http:r.status(),date:v.date,opening:v.openingCashCents,known:v.balanceKnown,expected:v.expectedCashCents}));}catch(e){console.log(JSON.stringify({diagnostic:'day-response-unreadable',http:r.status(),error:String(e.message).slice(0,150)}));}});
+ page.on('pageerror',e=>console.log(JSON.stringify({diagnostic:'pageerror',error:String(e.message).slice(0,250)})));
+ await page.goto(origin+'/cash');
  const opening=page.getByRole('form',{name:'Fond de caisse'});await opening.waitFor();await opening.getByLabel('Fond de caisse',{exact:true}).fill('200');await opening.getByLabel(/^Explication/).fill('TEST counted opening');
  await submit(page,opening.getByRole('button',{name:'Confirmer le fond de caisse'}),'/api/cash/open','POST',201);
- await opening.waitFor({state:'detached'});assert.equal((await get(branch)).expectedCashCents,20000);
+ const savedOpening=await get(branch);console.log(JSON.stringify({diagnostic:'opening-db',expected:savedOpening.expectedCashCents,opening:savedOpening.openingCashCents,date:savedOpening.date,known:savedOpening.balanceKnown}));assert.equal(savedOpening.expectedCashCents,20000);
+ try{await opening.waitFor({state:'detached',timeout:10000});}catch(e){console.log(JSON.stringify({diagnostic:'opening-ui',url:page.url(),main:(await page.locator('main').innerText()).slice(0,1300),errors}));await page.screenshot({path:dir+'/opening-failed.png',fullPage:true});throw e;}
  for(const cadence of ['weekly','monthly','manual']){
    const select=page.getByLabel('Fréquence du contrôle');await select.selectOption(cadence);
    await submit(page,page.getByRole('button',{name:'Enregistrer la fréquence'}),'/api/cash/review-settings','PUT',200);
