@@ -1,10 +1,11 @@
-name: Paid maintenance replay audit
+name: Paid maintenance operation regression
 on:
   push:
-    branches: ['astra/maintenance-replay-audit-20261205']
+    branches: ['astra/maintenance-idempotency-20261205']
     paths:
       - '.github/workflows/independent-commercial-audit.yml'
       - 'server/**'
+      - 'web/**'
 permissions:
   contents: read
 jobs:
@@ -35,5 +36,8 @@ jobs:
           cache: npm
       - run: npm ci
       - run: createdb -h localhost -U fleetora_ci fleetora_ci_test
-      - name: Reproduce maintenance replay
-        run: npm run test -w @fleetora/server -- test/slice5.test.ts -t 'AUDIT paid maintenance retry'
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Maintenance regression only
+        run: npm run test -w @fleetora/server -- test/slice5.test.ts -t 'maintenance by km'
+

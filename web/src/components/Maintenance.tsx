@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useRef, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { Wrench } from 'lucide-react';
 import { api, ApiError } from '../api';
@@ -128,7 +128,7 @@ export function VehicleMaintenance({ vehicleId, mileageKm, readOnly, onChanged }
         </div>
       )}
       {panel === 'plan' && <PlanForm vehicleId={vehicleId} mileageKm={mileageKm} onClose={() => setPanel(null)} onDone={done} />}
-      {panel === 'record' && data && <RecordForm vehicleId={vehicleId} mileageKm={mileageKm} plans={data.plans} onClose={() => setPanel(null)} onDone={done} />}
+      {panel === 'record' && data && <RecordForm key={vehicleId} vehicleId={vehicleId} mileageKm={mileageKm} plans={data.plans} onClose={() => setPanel(null)} onDone={done} />}
       {error ? (
         <ErrorState error={error} onRetry={reload} />
       ) : !data ? (
@@ -240,6 +240,17 @@ function PlanForm({ vehicleId, mileageKm, onClose, onDone }: { vehicleId: string
 
 function RecordForm({ vehicleId, mileageKm, plans, onClose, onDone }: { vehicleId: string; mileageKm: number; plans: Plan[]; onClose: () => void; onDone: () => void }) {
   const { t } = useI18n();
+  const {me}=useAuth();
+  const storageKey=`fleetora:maintenance:${me?.user.id}:${vehicleId}`;
+  const [pendingId,setPendingId]=useState<string|null>(()=>{try{return sessionStorage.getItem(storageKey);}catch{return null;}});
+  const pending=useRef(pendingId);
+  const submitted=useRef<string|null>(null);
+  const inFlight=useRef(false);
+  const [busy,setBusy]=useState(false);
+  const [uncertain,setUncertain]=useState(pendingId!==null);
+  const recovery=useApi<{id:string;operationId:string}>(pendingId&&uncertain?`/maintenance/vehicles/${vehicleId}/operations/${pendingId}`:null);
+  const recovered=!!pendingId&&recovery.data?.operationId===pendingId;
+  const clear=()=>{sessionStorage.removeItem(storageKey);pending.current=null;submitted.current=null;setPendingId(null);setUncertain(false);};
   const [planId, setPlanId] = useState(plans[0]?.id ?? '');
   const [item, setItem] = useState<Item>(plans[0]?.item ?? 'oil_change');
   const [doneOn, setDoneOn] = useState(new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Casablanca' }).format(new Date()));
@@ -252,23 +263,37 @@ function RecordForm({ vehicleId, mileageKm, plans, onClose, onDone }: { vehicleI
   const cents = parseMoney(cost);
   const submit = async (e: FormEvent) => {
     e.preventDefault();
+    if(inFlight.current||recovered)return;
+    inFlight.current=true;
+    setBusy(true);
     setError(null);
+    const wasPending=pending.current!==null;
     try {
-      await api(`/maintenance/vehicles/${vehicleId}/records`, {
-        method: 'POST',
-        body: { planId: planId || null, item, doneOn, km: Number(km), garage: garage || null, costCents: cents, paidWith: paidWith || null, notes: notes || null },
-      });
+      const id=pending.current??crypto.randomUUID();
+      sessionStorage.setItem(storageKey,id);
+      pending.current=id;setPendingId(id);
+      const body={planId:planId||null,item,doneOn,km:Number(km),garage:garage.trim()||null,costCents:cents,paidWith:paidWith||null,notes:notes.trim()||null};
+      const canonical=JSON.stringify(body);
+      if(submitted.current!==null&&submitted.current!==canonical){setUncertain(true);setError(t('mt.pending'));return;}
+      submitted.current=canonical;
+      await api(`/maintenance/vehicles/${vehicleId}/records`,{method:'POST',operationId:id,body});
+      clear();
       onDone();
-    } catch (err) {
-      setError(t(errorKey(err)));
-    }
+    } catch(err) {
+      if(!wasPending&&err instanceof ApiError&&err.status>=400&&err.status<500&&err.code!=='payment_operation_conflict'){try{clear();}catch{/* keep recovery key */}}
+      else if(pending.current){setUncertain(true);recovery.reload();}
+      setError(err instanceof ApiError&&err.code==='payment_operation_conflict'?t('k.paymentConflict'):t(errorKey(err)));
+    } finally {inFlight.current=false;setBusy(false);}
   };
+  if(recovered)return <div className="transition-form"><p role="status">{t('mt.recovered')}</p><button type="button" className="btn" onClick={()=>{clear();onDone();}}>{t('mt.acknowledge')}</button></div>;
+  const locked=busy||(uncertain&&submitted.current!==null);
   return (
     <form className="transition-form" onSubmit={(e) => void submit(e)} aria-label={t('mt.record')}>
+      {uncertain&&<p role="status">{t('mt.pending')}</p>}
       <div className="grid">
         <label className="field">
           <span>{t('mt.item')}</span>
-          <select
+          <select disabled={locked}
             value={planId || `item:${item}`}
             onChange={(e) => {
               const v = e.target.value;
@@ -295,23 +320,23 @@ function RecordForm({ vehicleId, mileageKm, plans, onClose, onDone }: { vehicleI
         </label>
         <label className="field">
           <span>{t('mt.doneOn')}</span>
-          <input type="date" dir="ltr" required value={doneOn} onChange={(e) => setDoneOn(e.target.value)} />
+          <input disabled={locked} type="date" dir="ltr" required value={doneOn} onChange={(e) => setDoneOn(e.target.value)} />
         </label>
         <label className="field">
           <span>{t('mt.km')}</span>
-          <input type="number" inputMode="numeric" dir="ltr" min={0} required value={km} onChange={(e) => setKm(e.target.value)} />
+          <input disabled={locked} type="number" inputMode="numeric" dir="ltr" min={0} required value={km} onChange={(e) => setKm(e.target.value)} />
         </label>
         <label className="field">
           <span>{t('mt.garage')}</span>
-          <input value={garage} maxLength={120} onChange={(e) => setGarage(e.target.value)} />
+          <input disabled={locked} value={garage} maxLength={120} onChange={(e) => setGarage(e.target.value)} />
         </label>
         <label className="field">
           <span>{t('mt.cost')}</span>
-          <input inputMode="decimal" dir="ltr" value={cost} onChange={(e) => setCost(e.target.value)} />
+          <input disabled={locked} inputMode="decimal" dir="ltr" value={cost} onChange={(e) => setCost(e.target.value)} />
         </label>
         <label className="field">
           <span>{t('mt.paidWith')}</span>
-          <select value={paidWith} onChange={(e) => setPaidWith(e.target.value)}>
+          <select disabled={locked} value={paidWith} onChange={(e) => setPaidWith(e.target.value)}>
             <option value="">{t('mt.notPaid')}</option>
             {(['cash', 'transfer', 'cheque', 'card'] as const).map((x) => (
               <option key={x} value={x}>
@@ -322,15 +347,15 @@ function RecordForm({ vehicleId, mileageKm, plans, onClose, onDone }: { vehicleI
         </label>
         <label className="field field-wide">
           <span>{t('exp.notes')}</span>
-          <input value={notes} maxLength={1000} onChange={(e) => setNotes(e.target.value)} />
+          <input disabled={locked} value={notes} maxLength={1000} onChange={(e) => setNotes(e.target.value)} />
         </label>
       </div>
       {error && <div className="alert alert-error">{error}</div>}
       <div className="actions">
-        <button type="button" className="btn" onClick={onClose}>
+        <button type="button" className="btn" disabled={busy} onClick={onClose}>
           {t('common.cancel')}
         </button>
-        <button type="submit" className="btn btn-primary" disabled={!km || Number.isNaN(cents) || (Boolean(paidWith) && !cents)}>
+        <button type="submit" className="btn btn-primary" disabled={busy || !km || Number.isNaN(cents) || (Boolean(paidWith) && !cents)}>
           {t('k.save')}
         </button>
       </div>

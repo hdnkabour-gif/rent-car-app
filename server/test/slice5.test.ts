@@ -263,7 +263,50 @@ describe('maintenance by km and date (BR-16)', () => {
     const records=(await manager.get(`/api/maintenance/vehicles/${car}`).expect(200)).body.records;
     const expenses=(await manager.get('/api/cash/expenses').expect(200)).body.items.filter((e:{category:string})=>e.category==='maintenance');
     console.log('MAINTENANCE-REPLAY',JSON.stringify({statuses:pair.map(x=>x.status),records:records.length,expenses:expenses.length,amount:expenses.reduce((sum:number,e:{amountCents:number})=>sum+e.amountCents,0)}));
+    expect(pair.map(x=>x.status).sort()).toEqual([200,201]);
+    expect(pair[0].body.id).toBe(pair[1].body.id);
+    expect(pair[0].body.expenseId).toBe(pair[1].body.expenseId);
     expect(records).toHaveLength(1);expect(expenses).toHaveLength(1);
+    expect(expenses[0].amountCents).toBe(10000);
+    expect(await auditRows(ctx.pool,'maintenance.record')).toHaveLength(1);
+    expect((await manager.get('/api/cash/day?branchId='+cas).expect(200)).body.netCashMovementCents).toBe(-10000);
+  });
+
+  it('AUDIT maintenance replay conflict, permissions, recovery and independent equal operations',async()=>{
+    const endpoint=`/api/maintenance/vehicles/${car}/records`,key=randomUUID();
+    const plan=(await manager.post(`/api/maintenance/vehicles/${car}/plans`).set(CSRF).send({item:'oil_change',intervalKm:10000,lastDoneKm:0}).expect(201)).body.id;
+    const body={planId:plan,item:'oil_change',doneOn:today(),km:1000,costCents:10000,paidWith:'cash'};
+    const send=(k:string,b=body,agent=manager)=>agent.post(endpoint).set(CSRF).set('Idempotency-Key',k).send(b);
+    await manager.post(endpoint).set(CSRF).send(body).expect(400);
+    await send(key,body,employee).expect(403);
+    const first=(await send(key).expect(201)).body;
+    await send(key,{...body,costCents:20000}).expect(409);
+    const recovery=`/api/maintenance/vehicles/${car}/operations/${key}`;
+    expect((await manager.get(recovery).expect(200)).body).toEqual({id:first.id,expenseId:first.expenseId,operationId:key});
+    await employee.get(recovery).expect(403);
+    const other=await readyVehicle(rak,'99992-أ-1');
+    await manager.post(`/api/maintenance/vehicles/${other}/records`).set(CSRF).set('Idempotency-Key',key).send({...body,planId:null}).expect(409);
+    // Subsequent legitimate work with an identical amount must still be accepted.
+    const second=(await send(randomUUID(),{...body,km:2000}).expect(201)).body;
+    expect(second.id).not.toBe(first.id);
+    expect((await send(key).expect(200)).body).toMatchObject({id:first.id,expenseId:first.expenseId,replayed:true});
+    const detail=(await manager.get(`/api/maintenance/vehicles/${car}`).expect(200)).body;
+    expect(detail.records).toHaveLength(2);
+    expect(detail.plans[0].lastDoneKm).toBe(2000); // old replay must not reset newer plan
+    expect((await ctx.pool.query("SELECT count(*)::int n,sum(amount_cents)::int total FROM expenses WHERE vehicle_id=$1",[car])).rows[0]).toEqual({n:2,total:20000});
+    expect(await auditRows(ctx.pool,'maintenance.record')).toHaveLength(2);
+  });
+  it('AUDIT unpaid maintenance replay and rollback of linked expense on rejected work',async()=>{
+    const endpoint=`/api/maintenance/vehicles/${car}/records`,key=randomUUID();
+    const body={item:'brakes',doneOn:today(),km:1000,costCents:10000};
+    const send=(k:string,b:unknown)=>manager.post(endpoint).set(CSRF).set('Idempotency-Key',k).send(b);
+    const first=(await send(key,body).expect(201)).body;
+    expect((await send(key,body).expect(200)).body).toMatchObject({id:first.id,expenseId:null,replayed:true});
+    const badKey=randomUUID();
+    await send(badKey,{...body,planId:randomUUID(),paidWith:'cash'}).expect(400);
+    expect((await ctx.pool.query('SELECT count(*)::int n FROM expenses')).rows[0].n).toBe(0);
+    await send(badKey,{...body,paidWith:'cash'}).expect(201);
+    expect((await ctx.pool.query('SELECT count(*)::int n FROM expenses')).rows[0].n).toBe(1);
   });
 
   it('plans become soon/due from the vehicle mileage or the date; recording the work resets them and books the expense', async () => {
@@ -278,8 +321,8 @@ describe('maintenance by km and date (BR-16)', () => {
     expect(due.map((p: { item: string; status: string }) => [p.item, p.status])).toEqual([['general_service', 'due'], ['oil_change', 'soon']]);
     expect(due[1].kmLeft).toBe(500);
 
-    await manager.post(`/api/maintenance/vehicles/${car}/records`).set(CSRF).send({ planId: oil, item: 'oil_change', doneOn: at(1).slice(0, 10), km: 1000 }).expect(400); // future
-    await manager.post(`/api/maintenance/vehicles/${car}/records`).set(CSRF).send({ planId: oil, item: 'oil_change', doneOn: today(), km: 1000, garage: 'Garage Démo', costCents: 40000, paidWith: 'cash' }).expect(201);
+    await manager.post(`/api/maintenance/vehicles/${car}/records`).set(CSRF).set('Idempotency-Key',randomUUID()).send({ planId: oil, item: 'oil_change', doneOn: at(1).slice(0, 10), km: 1000 }).expect(400); // future
+    await manager.post(`/api/maintenance/vehicles/${car}/records`).set(CSRF).set('Idempotency-Key',randomUUID()).send({ planId: oil, item: 'oil_change', doneOn: today(), km: 1000, garage: 'Garage Démo', costCents: 40000, paidWith: 'cash' }).expect(201);
     const v = (await employee.get(`/api/maintenance/vehicles/${car}`).expect(200)).body;
     expect(v.plans.find((p: { item: string }) => p.item === 'oil_change')).toMatchObject({ status: 'ok', nextKm: 2500, kmLeft: 1500 });
     expect(v.records[0]).toMatchObject({ item: 'oil_change', km: 1000, garage: 'Garage Démo', costCents: 40000 });
