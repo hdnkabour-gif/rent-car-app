@@ -61,6 +61,22 @@ const calls = (m: ReturnType<typeof vi.fn>, method: string, url: string) =>
 afterEach(() => vi.unstubAllGlobals());
 
 describe('cash of the day', () => {
+  it('RECOUNT sends explicit predecessor, revision and operation ID from manager form',async()=>{
+    const revision='a'.repeat(64),id='22222222-2222-4222-8222-222222222222';
+    const m=mockFetch(me(['cash.read','cash.close']),(url,init)=>{
+      if(url.startsWith('/api/cash/day'))return json(200,{...day,ledgerRevision:revision,balanceKnown:true,closing:{id,balanceKnown:true,expectedCashCents:40000,countedCashCents:39000,differenceCents:-1000,notes:'TEST count',at:'2026-11-05T10:00:00Z',by:'Manager',changedSince:true}});
+      if(url==='/api/cash/close'&&init.method==='POST')return json(201,{expectedCashCents:40000,differenceCents:-1000});
+      return undefined;
+    });
+    const user=userEvent.setup();renderAt('/cash');
+    await user.click(await screen.findByRole('button',{name:'Recompter la caisse'}));
+    const form=screen.getByRole('form',{name:'Recompter la caisse'});
+    await user.type(within(form).getByLabelText('Espèces comptées (MAD)'),'390');
+    await user.type(within(form).getByLabelText(/^Explication/),'TEST recount');
+    await user.click(within(form).getByRole('button',{name:'Recompter la caisse'}));
+    expect(JSON.parse(String(calls(m,'POST','/api/cash/close')[0]![1]!.body))).toMatchObject({branchId:B1,countedCashCents:39000,supersedesId:id,observedRevision:revision,operationId:expect.any(String)});
+  });
+
   it('RC17 continuity shows carried balance and permits manager to change review cadence',async()=>{
     const m=mockFetch(me(['cash.read','cash.close']),(url,init)=>{
       if(url.startsWith('/api/cash/day'))return json(200,{...day,openingCashCents:80000,openingSource:'carried',balanceKnown:true,netCashMovementCents:40000,expectedCashCents:120000,review:{cadence:'daily',nextReviewDate:'2026-12-05',reviewDue:true,lastCount:null}});

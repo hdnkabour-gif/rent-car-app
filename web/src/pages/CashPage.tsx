@@ -21,6 +21,7 @@ interface Day {
   date: string;
   totals: { rental: ByMethod; depositIn: ByMethod; depositOut: ByMethod; depositKept: ByMethod; expenses: ByMethod };
   expectedCashCents: number;
+  ledgerRevision?:string;
   openingCashCents?: number | null;
   netCashMovementCents?: number;
   balanceKnown?:boolean;
@@ -30,7 +31,7 @@ interface Day {
   adjustments?:Array<{id:string;kind:'deposit'|'withdrawal'|'variance';signedCents:number;reason:string;at:string;by:string|null}>;
   opening?: { amountCents: number; reason: string; at: string; by: string } | null;
   movements: Array<{ at: string; source: string; kind: string; method: Method; amountCents: number; signedCashCents: number; direction: number; label: string | null; by: string | null }>;
-  closing: { balanceKnown?:boolean; expectedCashCents: number; countedCashCents: number; differenceCents: number; notes: string | null; at: string; by: string | null; changedSince: boolean } | null;
+  closing: { id?:string; supersedesId?:string|null; balanceKnown?:boolean; expectedCashCents: number; countedCashCents: number; differenceCents: number; notes: string | null; at: string; by: string | null; changedSince: boolean } | null;
 }
 interface Expense {
   id: string;
@@ -192,7 +193,7 @@ function Cash({ branches }: { branches: Branch[] }) {
               </ul>
             )}
           </div>
-          <ClosingCard key={`${branchId}:${date}`} day={day.data} branchId={branchId} canClose={can('cash.close')} onDone={() => reloadAll(t('common.saved'))} />
+          <ClosingCard key={`${branchId}:${date}`} day={day.data} branchId={branchId} canClose={can('cash.close')} canRecount={me?.user.role==='manager'&&can('cash.close')&&date===todayCasa()} onDone={() => reloadAll(t('common.saved'))} />
         </>
       )}
       {can('expenses.record') && <ExpenseForm key={`${me?.user.id}:${branchId}:${date}`} branchId={branchId} date={date} onDone={() => reloadAll(t('exp.saved'))} />}
@@ -249,13 +250,18 @@ function OpeningCard({branchId,date,onDone}:{branchId:string;date:string;onDone:
   return <form className="card" onSubmit={e=>void submit(e)} aria-label={t('cash.opening')}><h2>{t('cash.opening')}</h2><p className="muted">{t('cash.openingHint')}</p><label className="field"><span>{t('cash.opening')}</span><input inputMode="decimal" dir="ltr" value={amount} onChange={e=>setAmount(e.target.value)} /></label><label className="field"><span>{t('cash.notes')}</span><input maxLength={500} value={reason} onChange={e=>setReason(e.target.value)} /></label>{error&&<p className="alert alert-error" role="alert">{error}</p>}<div className="actions"><button type="submit" className="btn btn-primary" disabled={!valid||busy}>{t('cash.confirmOpening')}</button></div></form>;
 }
 
-function ClosingCard({ day, branchId, canClose, onDone }: { day: Day; branchId: string; canClose: boolean; onDone: () => void }) {
+function ClosingCard({ day, branchId, canClose, canRecount, onDone }: { day: Day; branchId: string; canClose: boolean; canRecount:boolean; onDone: () => void }) {
   const { t, lang, formatDateTime } = useI18n();
   const [counted, setCounted] = useState('');
   const [notes, setNotes] = useState('');
   const [error, setError] = useState<string | null>(null);
   const m = (c: number) => formatMoney(c, lang);
-  if (day.closing) {
+  const [recount,setRecount]=useState(false);
+  const [operationId,setOperationId]=useState(()=>crypto.randomUUID());
+  const [snapshot,setSnapshot]=useState<{id:string;revision:string}|null>(null);
+  const inFlight=useRef(false);
+  const [busy,setBusy]=useState(false);
+  if (day.closing && !recount) {
     return (
       <div className="card">
         <h2>{t('cash.close')}</h2>
@@ -263,6 +269,7 @@ function ClosingCard({ day, branchId, canClose, onDone }: { day: Day; branchId: 
         <p>{t('cash.closed', { time: formatDateTime(day.closing.at), name: day.closing.by ?? '—', counted: m(day.closing.countedCashCents), expected: m(day.closing.expectedCashCents), diff: m(day.closing.differenceCents) })}</p>
         {day.closing.notes && <p className="small">« {day.closing.notes} »</p>}
         {day.closing.changedSince && <p className="alert alert-error">{t('cash.changedSince')}</p>}
+        {canRecount && day.closing.id && day.ledgerRevision && <button type="button" className="btn" onClick={()=>{setSnapshot({id:day.closing!.id!,revision:day.ledgerRevision!});setOperationId(crypto.randomUUID());setCounted('');setNotes('');setError(null);setRecount(true);}}>{t('cash.recount')}</button>}
       </div>
     );
   }
@@ -271,17 +278,19 @@ function ClosingCard({ day, branchId, canClose, onDone }: { day: Day; branchId: 
   const diff = c === null || Number.isNaN(c) ? null : c - day.expectedCashCents;
   const submit = async (e: FormEvent) => {
     e.preventDefault();
-    setError(null);
+    if(inFlight.current || c===null || !Number.isSafeInteger(c) || c<0 || (recount&&(!canRecount||!snapshot||notes.trim().length<3)))return;
+    inFlight.current=true;setBusy(true);setError(null);
     try {
-      await api('/cash/close', { method: 'POST', body: { branchId, date: day.date, countedCashCents: c, notes: notes.trim() || null } });
-      onDone();
+      await api('/cash/close', { method: 'POST', body: { branchId, date: day.date, countedCashCents: c, notes: notes.trim() || null, ...(recount&&snapshot?{supersedesId:snapshot.id,observedRevision:snapshot.revision,operationId}:day.ledgerRevision?{observedRevision:day.ledgerRevision}:{}) } });
+      setRecount(false);setSnapshot(null);setCounted('');setNotes('');onDone();
     } catch (err) {
-      setError(err instanceof ApiError && err.code === 'already_closed' ? t('cash.already_closed') : t(errorKey(err)));
-    }
+      setError(err instanceof ApiError && err.code==='stale_variance'?t('cash.recountStale'):err instanceof ApiError && err.code === 'already_closed' ? t('cash.already_closed') : t(errorKey(err)));
+    }finally{inFlight.current=false;setBusy(false);}
   };
   return (
-    <form className="card" onSubmit={(e) => void submit(e)} aria-label={t('cash.close')}>
-      <h2>{t('cash.close')}</h2>
+    <form className="card" onSubmit={(e) => void submit(e)} aria-label={t(recount?'cash.recount':'cash.close')}>
+      <h2>{t(recount?'cash.recount':'cash.close')}</h2>
+      {recount&&<p>{t('cash.recountHint')}</p>}
       <div className="grid">
         <label className="field">
           <span>{t('cash.counted')}</span>
@@ -304,9 +313,10 @@ function ClosingCard({ day, branchId, canClose, onDone }: { day: Day; branchId: 
         </div>
       )}
       <div className="actions">
-        <button type="submit" className="btn btn-primary" disabled={diff === null || (diff !== 0 && !notes.trim())}>
-          {t('cash.close')}
+        <button type="submit" className="btn btn-primary" disabled={busy || diff === null || (diff !== 0 && !notes.trim()) || (recount && notes.trim().length<3)}>
+          {t(recount?'cash.recount':'cash.close')}
         </button>
+        {recount&&<button type="button" className="btn" disabled={busy} onClick={()=>{setRecount(false);setSnapshot(null);setError(null);onDone();}}>{t('cash.recountCancel')}</button>}
       </div>
     </form>
   );
