@@ -128,6 +128,79 @@ describe('expenses', () => {
 });
 
 describe('cash closing', () => {
+  // Observe an actual PostgreSQL lock waiter, not just a slow HTTP response.
+  it.each(['expense','payment','maintenance','expense reversal','other branch'] as const)(
+    'BOUNDARY cash lock serializes %s writes with a physical settlement', async (kind) => {
+    const key = randomUUID();
+    const expense = {branchId:cas,category:'parking',amountCents:5000,method:'cash'};
+    const contract = kind==='payment' ? await openContract() : undefined;
+    const original = kind==='expense reversal'
+      ? (await employee.post('/api/cash/expenses').set(CSRF).set('Idempotency-Key',randomUUID()).send(expense).expect(201)).body.id
+      : undefined;
+    const holder = await ctx.pool.connect();
+    let pending: Promise<void> | undefined;
+    let status: number | undefined;
+    let requestError: unknown;
+    let finished = false;
+    let waiting = false;
+    let finishedBeforeUnlock = false;
+    try {
+      await holder.query('BEGIN');
+      const pid = (await holder.query('SELECT pg_backend_pid() AS pid')).rows[0].pid;
+      await holder.query('SELECT pg_advisory_xact_lock(hashtext($1))', ['cash-continuity:' + cas]);
+      const request = kind==='payment'
+        ? employee.post('/api/contracts/'+contract!.id+'/payments').set(CSRF).set('Idempotency-Key',key).send({kind:'rental',method:'cash',amountCents:30000})
+        : kind==='maintenance'
+          ? manager.post('/api/maintenance/vehicles/'+car+'/records').set(CSRF).set('Idempotency-Key',key).send({item:'oil_change',doneOn:today(),km:1500,costCents:5000,paidWith:'cash'})
+          : kind==='expense reversal'
+            ? manager.post('/api/cash/expenses/'+original+'/reverse').set(CSRF).send({reason:'TEST correction'})
+            : kind==='other branch'
+              ? manager.post('/api/cash/expenses').set(CSRF).set('Idempotency-Key',key).send({...expense,branchId:rak})
+              : employee.post('/api/cash/expenses').set(CSRF).set('Idempotency-Key',key).send(expense);
+      pending = request.then(r => {status = r.status; finished = true;}, e => {requestError=e; finished=true;});
+      for (let i=0; i<50; i++) {
+        const locks = await ctx.pool.query(`SELECT 1 FROM pg_locks h JOIN pg_locks w
+          ON h.locktype=w.locktype AND h.database=w.database AND h.classid=w.classid
+          AND h.objid=w.objid AND h.objsubid=w.objsubid
+          WHERE h.pid=$1 AND h.locktype='advisory' AND h.granted AND NOT w.granted`, [pid]);
+        if (locks.rowCount) {waiting=true; break;}
+        if (finished) break;
+        await new Promise(resolve => setTimeout(resolve,100));
+      }
+      finishedBeforeUnlock = finished;
+      console.log('CASH-LOCK-BOUNDARY',JSON.stringify({kind,finishedBeforeUnlock,lockWaitSeen:waiting,statusBeforeUnlock:status}));
+    } finally {
+      await holder.query('ROLLBACK');
+      holder.release();
+      if (pending) await pending;
+    }
+    if (requestError) throw requestError;
+    expect(status).toBe(201);
+    expect(waiting).toBe(kind!=='other branch');
+    expect(finishedBeforeUnlock).toBe(kind==='other branch');
+  },15000);
+
+  it('BOUNDARY prior count shortage after ordinary expense keeps operations running but defers variance approval',async()=>{
+    const url='/api/cash/day?branchId='+cas;
+    await manager.post('/api/cash/open').set(CSRF).send({branchId:cas,date:today(),amountCents:20000,reason:'TEST opening'}).expect(201);
+    await manager.post('/api/cash/close').set(CSRF).send({branchId:cas,date:today(),countedCashCents:19000,notes:'TEST shortage'}).expect(201);
+    const counted=(await manager.get(url).expect(200)).body.review.lastCount;
+    expect(counted).toMatchObject({countedCashCents:19000,differenceCents:-1000,adjusted:false});
+    const expense=()=>employee.post('/api/cash/expenses').set(CSRF).set('Idempotency-Key',randomUUID()).send({branchId:cas,category:'parking',amountCents:5000,method:'cash'});
+    await expense().expect(201);
+    const adjust={id:randomUUID(),branchId:cas,kind:'variance',signedCents:-1000,reason:'TEST confirmed shortage',closingId:counted.id};
+    const rejected=await manager.post('/api/cash/adjustments').set(CSRF).send(adjust).expect(409);
+    expect(rejected.body.error.code).toBe('stale_variance');
+    const recount=await manager.post('/api/cash/close').set(CSRF).send({branchId:cas,date:today(),countedCashCents:14000,notes:'TEST recount'}).expect(409);
+    expect(recount.body.error.code).toBe('already_closed');
+    await expense().expect(201);
+    const after=(await manager.get(url).expect(200)).body;
+    expect(after).toMatchObject({expectedCashCents:10000,netAdjustmentsCents:0,closing:{countedCashCents:19000,changedSince:true}});
+    expect((await ctx.pool.query('SELECT count(*)::int n FROM cash_adjustments')).rows[0].n).toBe(0);
+    expect((await ctx.pool.query('SELECT count(*)::int n FROM expenses')).rows[0].n).toBe(2);
+    console.log('VARIANCE-BOUNDARY',JSON.stringify({adjustment:rejected.body.error.code,recount:recount.body.error.code,operationsContinue:true,expectedCashCents:after.expectedCashCents}));
+  });
+
   it('RC17 continuity carries only calculated cash across skipped days and keeps operations running',async()=>{
     const d=(offset:number)=>{const x=new Date(today()+'T12:00:00Z');x.setUTCDate(x.getUTCDate()+offset);return x.toISOString().slice(0,10);};
     const url=(date:string,branch=cas)=>`/api/cash/day?branchId=${branch}&date=${date}`;
@@ -254,6 +327,56 @@ describe('cash closing', () => {
 });
 
 describe('maintenance by km and date (BR-16)', () => {
+  it('BOUNDARY delegated maintenance authorisation remains scoped after replay and revocation',async()=>{
+    const actor=(await ctx.pool.query("SELECT id FROM users WHERE email='e@example.test'")).rows[0].id;
+    const mgr=(await ctx.pool.query("SELECT id FROM users WHERE email='m@example.test'")).rows[0].id;
+    await ctx.pool.query("INSERT INTO user_permission_grants(user_id,permission_code,granted_by) VALUES($1,'vehicles.maintenance',$2)",[actor,mgr]);
+    const other=await readyVehicle(rak,'99992-أ-1');
+    const key=randomUUID(),body={item:'brakes',doneOn:today(),km:1000,costCents:10000,paidWith:'cash'};
+    const path=(id:string)=>'/api/maintenance/vehicles/'+id;
+    const send=(agent:TestAgent,id:string,k=key)=>agent.post(path(id)+'/records').set(CSRF).set('Idempotency-Key',k).send(body);
+    const first=(await send(employee,car).expect(201)).body;
+    expect((await send(employee,car).expect(200)).body.id).toBe(first.id);
+    const rec=path(car)+'/operations/'+key;
+    expect((await employee.get(rec).expect(200)).body.id).toBe(first.id);
+    await send(employee,other,randomUUID()).expect(404);
+    await employee.get(path(other)+'/operations/'+key).expect(404);
+    await manager.get(rec).expect(404);
+    await send(manager,car).expect(409);
+    await ctx.pool.query('DELETE FROM user_permission_grants WHERE user_id=$1 AND permission_code=$2',[actor,'vehicles.maintenance']);
+    await send(employee,car).expect(403);
+    await employee.get(rec).expect(403);
+    expect((await ctx.pool.query('SELECT count(*)::int n FROM maintenance_records')).rows[0].n).toBe(1);
+    expect((await ctx.pool.query('SELECT count(*)::int n,sum(amount_cents)::int total FROM expenses')).rows[0]).toEqual({n:1,total:10000});
+    expect(await auditRows(ctx.pool,'maintenance.record')).toHaveLength(1);
+  });
+  it('BOUNDARY audit insert failure rolls back expense, record, plan and key atomically',async()=>{
+    const endpoint='/api/maintenance/vehicles/'+car;
+    const plan=(await manager.post(endpoint+'/plans').set(CSRF).send({item:'oil_change',intervalKm:10000,lastDoneKm:0}).expect(201)).body.id;
+    const key=randomUUID(),body={planId:plan,item:'oil_change',doneOn:today(),km:1000,costCents:10000,paidWith:'cash'};
+    const send=()=>manager.post(endpoint+'/records').set(CSRF).set('Idempotency-Key',key).send(body);
+    // Fault injection in disposable test DB only, after all money and plan writes.
+    await ctx.pool.query("CREATE FUNCTION test_reject_maintenance_audit() RETURNS trigger LANGUAGE plpgsql AS $fault$ BEGIN IF NEW.action='maintenance.record' THEN RAISE EXCEPTION 'synthetic audit failure'; END IF; RETURN NEW; END $fault$");
+    await ctx.pool.query('CREATE TRIGGER test_audit_failure BEFORE INSERT ON audit_logs FOR EACH ROW EXECUTE FUNCTION test_reject_maintenance_audit()');
+    try{
+      await send().expect(500);
+      expect((await ctx.pool.query('SELECT count(*)::int n FROM maintenance_records')).rows[0].n).toBe(0);
+      expect((await ctx.pool.query('SELECT count(*)::int n FROM expenses')).rows[0].n).toBe(0);
+      expect((await ctx.pool.query('SELECT last_done_km,last_done_on FROM maintenance_plans WHERE id=$1',[plan])).rows[0]).toEqual({last_done_km:0,last_done_on:null});
+      await manager.get(endpoint+'/operations/'+key).expect(404);
+      expect(await auditRows(ctx.pool,'maintenance.record')).toHaveLength(0);
+    }finally{
+      await ctx.pool.query('DROP TRIGGER test_audit_failure ON audit_logs');
+      await ctx.pool.query('DROP FUNCTION test_reject_maintenance_audit()');
+    }
+    const first=(await send().expect(201)).body;
+    expect((await send().expect(200)).body.id).toBe(first.id);
+    expect((await ctx.pool.query('SELECT count(*)::int n FROM maintenance_records')).rows[0].n).toBe(1);
+    expect((await ctx.pool.query('SELECT count(*)::int n,sum(amount_cents)::int total FROM expenses')).rows[0]).toEqual({n:1,total:10000});
+    expect((await ctx.pool.query('SELECT last_done_km FROM maintenance_plans WHERE id=$1',[plan])).rows[0].last_done_km).toBe(1000);
+    expect(await auditRows(ctx.pool,'maintenance.record')).toHaveLength(1);
+  });
+
   it('AUDIT paid maintenance retry must not duplicate its linked expense',async()=>{
     const endpoint=`/api/maintenance/vehicles/${car}/records`;
     const key='9b6a78f4-cc8b-4f5e-9b3c-b983a65c0149';
@@ -356,6 +479,24 @@ describe('WhatsApp reminders (wa.me, sent by a person — D-016)', () => {
 });
 
 describe('reports', () => {
+  it('BOUNDARY RC20 direct CSV denies ungranted roles and scopes delegated exports',async()=>{
+    const actor=(await ctx.pool.query("SELECT id FROM users WHERE email='e@example.test'")).rows[0].id;
+    const mgr=(await ctx.pool.query("SELECT id FROM users WHERE email='m@example.test'")).rows[0].id;
+    const q='from='+today()+'&to='+today();
+    await employee.get('/api/reports/export.csv?type=payments&'+q).expect(403);
+    await employee.get('/api/reports/export.csv?type=expenses&'+q).expect(403);
+    for(const [branchId,supplier,amountCents] of [[cas,'AUDIT CAS ONLY',10000],[rak,'AUDIT RAK PRIVATE',20000]] as const)
+      await manager.post('/api/cash/expenses').set(CSRF).set('Idempotency-Key',randomUUID()).send({branchId,supplier,amountCents,category:'fuel',method:'cash'}).expect(201);
+    await ctx.pool.query("INSERT INTO user_permission_grants(user_id,permission_code,granted_by) VALUES($1,'reports.read',$2)",[actor,mgr]);
+    const csv=(await employee.get('/api/reports/export.csv?type=expenses&'+q).expect(200)).text;
+    expect(csv).toContain('AUDIT CAS ONLY');expect(csv).not.toContain('AUDIT RAK PRIVATE');
+    const summary=(await employee.get('/api/reports/summary?'+q).expect(200)).body;
+    expect(summary.expenses.totalCents).toBe(10000);
+    await employee.get('/api/reports/export.csv?type=expenses&'+q+'&branchId='+rak).expect(403);
+    await employee.get('/api/reports/export.csv?type=payments&'+q+'&branchId='+rak).expect(403);
+    await employee.get('/api/reports/summary?'+q+'&branchId='+rak).expect(403);
+  });
+
   it('income = rent paid + deposits kept; deposits received are not income; expenses by category; CSV for the accountant', async () => {
     const k = await openContract([
       { kind: 'rental', method: 'cash', amountCents: 50000 },

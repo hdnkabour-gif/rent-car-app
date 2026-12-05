@@ -32,7 +32,7 @@ it('maintenance upgrade from 0024 preserves historic records and replays after e
     const v=await id("INSERT INTO vehicles(branch_id,plate,plate_key,make,model,fuel_type,transmission,mileage_km,created_by) VALUES($1,'99991-أ-1','99991A1','Dacia','Logan','diesel','manual',1000,$2) RETURNING id",[b,m.id]);
     const oldExpense=(await pool.query("INSERT INTO expenses(branch_id,vehicle_id,category,amount_cents,method,spent_on,created_by) VALUES($1,$2,'maintenance',5000,'cash',CURRENT_DATE,$3) RETURNING id",[b,v,m.id])).rows[0].id;
     const oldRecord=(await pool.query("INSERT INTO maintenance_records(vehicle_id,item,done_on,km,cost_cents,expense_id,created_by) VALUES($1,'brakes',CURRENT_DATE,1000,5000,$2,$3) RETURNING to_jsonb(maintenance_records) AS row",[v,oldExpense,m.id])).rows[0].row;
-    expect(await migrate(pool)).toEqual(['0025_maintenance_operations']);
+    expect(await migrate(pool)).toEqual(['0025_maintenance_operations', '0026_cash_ledger_lock']);
     expect(await migrate(pool)).toEqual([]);
     expect((await pool.query("SELECT to_jsonb(r)-'operation_id'-'operation_hash'-'operation_branch_id' AS row,operation_id,operation_hash,operation_branch_id FROM maintenance_records r WHERE id=$1",[oldRecord.id])).rows[0]).toEqual({row:oldRecord,operation_id:null,operation_hash:null,operation_branch_id:null});
     const app=createApp({config:testConfig(),db:pool,logger:pino({level:'silent'})});
@@ -54,7 +54,7 @@ it('maintenance upgrade from 0024 preserves historic records and replays after e
     const passphrase='synthetic-maintenance-upgrade-test-only';
     const saved=await createBackup({databaseUrl:RUN_DB_URL,storageDir:TEST_STORAGE_DIR,backupRoot:path.join(root,'backups'),passphrase});
     expect(saved.manifest.problems).toEqual([]);
-    expect(saved.manifest.migrations.at(-1)).toBe('0025_maintenance_operations');
+    expect(saved.manifest.migrations.at(-1)).toBe('0026_cash_ledger_lock');
     expect(saved.manifest.tables.maintenance_records).toBe(2);
     expect(saved.manifest.tables.expenses).toBe(2);
     expect((await verifyBackup(saved.dir,passphrase)).problems).toEqual([]);
