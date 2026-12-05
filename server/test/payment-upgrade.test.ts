@@ -34,7 +34,7 @@ it('RC10 upgrades a historical ledger, restores the operation key and refuses du
     const t=await id("SELECT id FROM contract_templates ORDER BY version LIMIT 1");
     const k=await id("INSERT INTO contracts(reservation_id,customer_id,vehicle_id,branch_id,return_branch_id,template_id,out_at,planned_end_at,km_out,fuel_out,out_by,daily_cents,days,total_cents,deposit_cents,snapshot) VALUES($1,$2,$3,$4,$4,$5,now(),now()+interval '3 days',1000,8,$6,30000,3,90000,0,'{}') RETURNING id",[r,c,v,b,t,m.id]);
     const old=(await pool.query("INSERT INTO payments(contract_id,branch_id,kind,method,amount_cents,reference,created_by) VALUES($1,$2,'rental','cash',20000,'TEST old receipt',$3) RETURNING to_jsonb(payments) AS row",[k,b,m.id])).rows[0].row;
-    expect(await migrate(pool)).toEqual(['0023_payment_operations']);
+    expect(await migrate(pool)).toEqual(['0023_payment_operations', '0024_expense_operations']);
     expect(await migrate(pool)).toEqual([]);
     expect((await pool.query("SELECT to_jsonb(p)-'operation_id' AS row,operation_id FROM payments p WHERE id=$1",[old.id])).rows[0]).toEqual({row:old,operation_id:null});
     const app=createApp({config:testConfig(),db:pool,logger:pino({level:'silent'})});
@@ -55,7 +55,7 @@ it('RC10 upgrades a historical ledger, restores the operation key and refuses du
     const passphrase='synthetic-receipt-upgrade-test-only';
     const saved=await createBackup({databaseUrl:RUN_DB_URL,storageDir:TEST_STORAGE_DIR,backupRoot:path.join(root,'backups'),passphrase});
     expect(saved.manifest.problems).toEqual([]);
-    expect(saved.manifest.migrations.at(-1)).toBe('0023_payment_operations');
+    expect(saved.manifest.migrations.at(-1)).toBe('0024_expense_operations');
     expect(saved.manifest.tables.payments).toBe(2);
     expect((await verifyBackup(saved.dir,passphrase)).problems).toEqual([]);
     await maintenance.query('CREATE DATABASE "'+target+'"');

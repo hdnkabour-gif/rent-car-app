@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { mkdtemp, copyFile, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -32,7 +33,7 @@ describe('RC17 historical upgrade and restore compatibility',()=>{
       const yesterday=(await pool.query("SELECT ((now() AT TIME ZONE 'Africa/Casablanca')::date-1)::text AS d")).rows[0].d;
       const today=(await pool.query("SELECT (now() AT TIME ZONE 'Africa/Casablanca')::date::text AS d")).rows[0].d;
       const old=(await pool.query("INSERT INTO cash_closings(branch_id,business_date,expected_cash_cents,counted_cash_cents,difference_cents,totals,closed_by) VALUES($1,$2,50000,50000,0,'{}',$3) RETURNING to_jsonb(cash_closings) AS row",[branch,yesterday,m.id])).rows[0].row;
-      expect(await migrate(pool)).toEqual(['0021_cash_openings','0022_cash_continuity','0023_payment_operations']);
+      expect(await migrate(pool)).toEqual(['0021_cash_openings','0022_cash_continuity','0023_payment_operations', '0024_expense_operations']);
       expect(await migrate(pool)).toEqual([]);
       const previous=(await pool.query("SELECT to_jsonb(c)-'opening_cash_cents'-'balance_known' AS row,opening_cash_cents,balance_known FROM cash_closings c WHERE id=$1",[old.id])).rows[0];
       expect(previous).toEqual({row:old,opening_cash_cents:null,balance_known:null});
@@ -43,7 +44,7 @@ describe('RC17 historical upgrade and restore compatibility',()=>{
       await agent.post('/api/cash/open').set(CSRF).send({branchId:branch,date:today,amountCents:20000,reason:'TEST opening after upgrade'}).expect(201);
       await agent.put('/api/cash/review-settings').set(CSRF).send({branchId:branch,cadence:'weekly'}).expect(200);
       await agent.post('/api/cash/adjustments').set(CSRF).send({id:'11111111-1111-4111-8111-111111111111',branchId:branch,kind:'deposit',signedCents:10000,reason:'TEST extra cash'}).expect(201);
-      await agent.post('/api/cash/expenses').set(CSRF).send({branchId:branch,category:'parking',amountCents:5000,method:'cash'}).expect(201);
+      await agent.post('/api/cash/expenses').set(CSRF).set('Idempotency-Key',randomUUID()).send({branchId:branch,category:'parking',amountCents:5000,method:'cash'}).expect(201);
       const before=(await agent.get(endpoint).expect(200)).body;
       expect(before).toMatchObject({openingCashCents:20000,expectedCashCents:25000,netCashMovementCents:-5000,netAdjustmentsCents:10000,review:{cadence:'weekly'}});
       const customer=(await agent.post('/api/customers').set(CSRF).send({fullName:'TEST Upgrade Client',phone:'0600000001'}).expect(201)).body.customer.id;
@@ -67,7 +68,7 @@ describe('RC17 historical upgrade and restore compatibility',()=>{
       const passphrase='synthetic-cash-upgrade-test-only';
       const saved=await createBackup({databaseUrl:RUN_DB_URL,storageDir:TEST_STORAGE_DIR,backupRoot:path.join(root,'backups'),passphrase});
       expect(saved.manifest.problems).toEqual([]);
-      expect(saved.manifest.migrations.at(-1)).toBe('0023_payment_operations');
+      expect(saved.manifest.migrations.at(-1)).toBe('0024_expense_operations');
       expect(saved.manifest.tables).toMatchObject({cash_openings:1,cash_review_settings:2,cash_adjustments:1,cash_closings:1});
       expect(saved.manifest.files).toHaveLength(1);
       expect((await verifyBackup(saved.dir,passphrase)).problems).toEqual([]);

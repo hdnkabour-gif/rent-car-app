@@ -58,9 +58,9 @@ afterAll(async () => {
 
 describe('expenses', () => {
   it('employee records an expense in his branch only; dates not in the future; corrections by reversal (manager)', async () => {
-    const res = await employee.post('/api/cash/expenses').set(CSRF).send({ branchId: cas, vehicleId: car, category: 'fuel', amountCents: 25000, method: 'cash', supplier: 'Station Démo' }).expect(201);
-    await employee.post('/api/cash/expenses').set(CSRF).send({ branchId: rak, category: 'fuel', amountCents: 100, method: 'cash' }).expect(403);
-    await employee.post('/api/cash/expenses').set(CSRF).send({ branchId: cas, category: 'fuel', amountCents: 100, method: 'cash', spentOn: at(3).slice(0, 10) }).expect(400);
+    const res = await employee.post('/api/cash/expenses').set(CSRF).set('Idempotency-Key',randomUUID()).send({ branchId: cas, vehicleId: car, category: 'fuel', amountCents: 25000, method: 'cash', supplier: 'Station Démo' }).expect(201);
+    await employee.post('/api/cash/expenses').set(CSRF).set('Idempotency-Key',randomUUID()).send({ branchId: rak, category: 'fuel', amountCents: 100, method: 'cash' }).expect(403);
+    await employee.post('/api/cash/expenses').set(CSRF).set('Idempotency-Key',randomUUID()).send({ branchId: cas, category: 'fuel', amountCents: 100, method: 'cash', spentOn: at(3).slice(0, 10) }).expect(400);
     await employee.post(`/api/cash/expenses/${res.body.id}/reverse`).set(CSRF).send({ reason: 'Erreur' }).expect(403);
     await manager.post(`/api/cash/expenses/${res.body.id}/reverse`).set(CSRF).send({ reason: 'Saisi deux fois' }).expect(201);
     await manager.post(`/api/cash/expenses/${res.body.id}/reverse`).set(CSRF).send({ reason: 'Encore' }).expect(409);
@@ -74,9 +74,9 @@ describe('expenses', () => {
     // A customer ID scan uploaded by the manager…
     const scan = (await manager.post(`/api/customers/${client}/documents?kind=id_front`).set(CSRF).set('Content-Type', 'application/pdf').send(SCAN).expect(201)).body;
     // …cannot be attached as "receipt" by someone else to download it.
-    await employee.post('/api/cash/expenses').set(CSRF).send({ branchId: cas, category: 'office', amountCents: 100, method: 'cash', receiptFileId: scan.file.id }).expect(400);
+    await employee.post('/api/cash/expenses').set(CSRF).set('Idempotency-Key',randomUUID()).send({ branchId: cas, category: 'office', amountCents: 100, method: 'cash', receiptFileId: scan.file.id }).expect(400);
     const own = (await employee.post('/api/cash/expenses/receipt').set(CSRF).set('Content-Type', 'application/pdf').send(PDF).expect(201)).body;
-    const e = (await employee.post('/api/cash/expenses').set(CSRF).send({ branchId: cas, category: 'office', amountCents: 100, method: 'cash', receiptFileId: own.fileId }).expect(201)).body;
+    const e = (await employee.post('/api/cash/expenses').set(CSRF).set('Idempotency-Key',randomUUID()).send({ branchId: cas, category: 'office', amountCents: 100, method: 'cash', receiptFileId: own.fileId }).expect(201)).body;
     const f = await employee.get(`/api/cash/expenses/${e.id}/receipt`).expect(200);
     expect(Buffer.compare(f.body, PDF)).toBe(0);
   });
@@ -99,24 +99,24 @@ describe('expenses', () => {
     expect(claims.rows[0].n).toBe(2);
 
     const expense = { branchId: cas, category: 'office', amountCents: 1234, method: 'cash', receiptFileId: b };
-    const saved = (await second.post('/api/cash/expenses').set(CSRF).send(expense).expect(201)).body;
+    const saved = (await second.post('/api/cash/expenses').set(CSRF).set('Idempotency-Key',randomUUID()).send(expense).expect(201)).body;
     const downloaded = await second.get(`/api/cash/expenses/${saved.id}/receipt`).expect(200);
     expect(Buffer.compare(downloaded.body, PDF)).toBe(0);
-    await employee.post('/api/cash/expenses').set(CSRF).send(expense).expect(201);
-    await unclaimed.post('/api/cash/expenses').set(CSRF).send(expense).expect(400);
+    await employee.post('/api/cash/expenses').set(CSRF).set('Idempotency-Key',randomUUID()).send(expense).expect(201);
+    await unclaimed.post('/api/cash/expenses').set(CSRF).set('Idempotency-Key',randomUUID()).send(expense).expect(400);
 
     // Even a manager cannot attach a scan uploaded under the customer-document route.
     const scan = (await manager.post(`/api/customers/${client}/documents?kind=id_front`)
       .set(CSRF).set('Content-Type', 'application/pdf').set('x-file-name', 'private-client-id.pdf')
       .send(SCAN).expect(201)).body.file.id;
-    await manager.post('/api/cash/expenses').set(CSRF).send({ ...expense, receiptFileId: scan }).expect(400);
+    await manager.post('/api/cash/expenses').set(CSRF).set('Idempotency-Key',randomUUID()).send({ ...expense, receiptFileId: scan }).expect(400);
 
     // If the employee physically uploads those identical bytes as a receipt, access is earned
     // through the receipt endpoint — but the first uploader's private filename must not leak.
     const reassigned = (await employee.post(endpoint).set(CSRF).set('Content-Type', 'application/pdf')
       .send(SCAN).expect(201)).body.fileId;
     expect(reassigned).toBe(scan);
-    const sameBytes = (await employee.post('/api/cash/expenses').set(CSRF)
+    const sameBytes = (await employee.post('/api/cash/expenses').set(CSRF).set('Idempotency-Key',randomUUID())
       .send({ ...expense, receiptFileId: reassigned }).expect(201)).body;
     const receipt = await employee.get(`/api/cash/expenses/${sameBytes.id}/receipt`).expect(200);
     expect(receipt.headers['content-disposition']).toContain('receipt.pdf');
@@ -135,14 +135,14 @@ describe('cash closing', () => {
     const employeeId=(await ctx.pool.query("SELECT id FROM users WHERE email='e@example.test'")).rows[0].id;
     // No starting count or manager approval: ordinary authorized work is still possible.
     const k=await openContract([]);
-    await employee.post('/api/cash/expenses').set(CSRF).send({branchId:cas,category:'parking',amountCents:1000,method:'cash'}).expect(201);
+    await employee.post('/api/cash/expenses').set(CSRF).set('Idempotency-Key',randomUUID()).send({branchId:cas,category:'parking',amountCents:1000,method:'cash'}).expect(201);
     expect((await employee.get(url(today())).expect(200)).body).toMatchObject({balanceKnown:false,openingCashCents:null,netCashMovementCents:-1000});
     // Time-shifted, synthetic ledger fixture only; never update historical ledger rows.
     await ctx.pool.query('INSERT INTO cash_openings(branch_id,business_date,amount_cents,reason,opened_by) VALUES($1,$2,20000,$3,$4)',[cas,d(-9),'TEST initial counted amount',managerId]);
     const receipt=(await ctx.pool.query(`INSERT INTO payments(contract_id,branch_id,kind,method,amount_cents,created_by,created_at) VALUES($1,$2,'rental','cash',90000,$3,$4::date+interval '12 hours') RETURNING id`,[k.id,cas,employeeId,d(-9)])).rows[0].id;
     await ctx.pool.query(`INSERT INTO payments(contract_id,branch_id,kind,method,amount_cents,refunds_id,reason,created_by,created_at) VALUES($1,$2,'rental_refund','cash',30000,$3,'TEST refund',$4,$5::date+interval '13 hours')`,[k.id,cas,receipt,managerId,d(-9)]);
     await ctx.pool.query(`INSERT INTO payments(contract_id,branch_id,kind,method,amount_cents,created_by,created_at) VALUES($1,$2,'rental','cash',50000,$3,$4::date+interval '12 hours'),($1,$2,'deposit_in','cheque',200000,$3,$4::date+interval '13 hours')`,[k.id,cas,employeeId,d(-8)]);
-    await employee.post('/api/cash/expenses').set(CSRF).send({branchId:cas,category:'washing',amountCents:10000,method:'cash',spentOn:d(-8)}).expect(201);
+    await employee.post('/api/cash/expenses').set(CSRF).set('Idempotency-Key',randomUUID()).send({branchId:cas,category:'washing',amountCents:10000,method:'cash',spentOn:d(-8)}).expect(201);
     expect((await employee.get(url(d(-10))).expect(200)).body).toMatchObject({balanceKnown:false,openingCashCents:null});
     expect((await employee.get(url(d(-9))).expect(200)).body).toMatchObject({openingSource:'initial',openingCashCents:20000,netCashMovementCents:60000,expectedCashCents:80000});
     expect((await employee.get(url(d(-8))).expect(200)).body).toMatchObject({openingSource:'carried',openingCashCents:80000,netCashMovementCents:40000,expectedCashCents:120000});
@@ -174,7 +174,7 @@ describe('cash closing', () => {
     expect((await employee.get(url(today())).expect(200)).body).toMatchObject({expectedCashCents:117000,netAdjustmentsCents:-2000,review:{lastCount:{adjusted:true,differenceCents:-2000}},closing:{expectedCashCents:119000,countedCashCents:117000}});
     expect((await ctx.pool.query('SELECT count(*)::int AS n FROM cash_adjustments')).rows[0].n).toBe(1);
     // Work continues even after a count, as in the legacy policy; the closing snapshot stays immutable.
-    await employee.post('/api/cash/expenses').set(CSRF).send({branchId:cas,category:'parking',amountCents:500,method:'cash'}).expect(201);
+    await employee.post('/api/cash/expenses').set(CSRF).set('Idempotency-Key',randomUUID()).send({branchId:cas,category:'parking',amountCents:500,method:'cash'}).expect(201);
     expect((await employee.get(url(today())).expect(200)).body).toMatchObject({expectedCashCents:116500,closing:{expectedCashCents:119000,changedSince:true}});
     expect((await employee.get(url(d(1))).expect(200)).body).toMatchObject({openingSource:'carried',openingCashCents:116500,expectedCashCents:116500});
     await expect(ctx.pool.query('UPDATE cash_review_settings SET cadence=\'daily\'')).rejects.toThrow(/append-only/);
@@ -208,7 +208,7 @@ describe('cash closing', () => {
     const attempts=await Promise.all([manager.post('/api/cash/open').set(CSRF).send(open(20000)),manager.post('/api/cash/open').set(CSRF).send(open(20000))]);
     expect(attempts.map(r=>r.status).sort()).toEqual([201,409]);
     await openContract([{kind:'rental',method:'cash',amountCents:90000},{kind:'deposit_in',method:'cheque',amountCents:200000,reference:'TEST'}]);
-    await employee.post('/api/cash/expenses').set(CSRF).send({branchId:cas,category:'washing',amountCents:30000,method:'cash'}).expect(201);
+    await employee.post('/api/cash/expenses').set(CSRF).set('Idempotency-Key',randomUUID()).send({branchId:cas,category:'washing',amountCents:30000,method:'cash'}).expect(201);
     const day=(await employee.get(dayUrl).expect(200)).body;
     expect(day).toMatchObject({openingCashCents:20000,netCashMovementCents:60000,expectedCashCents:80000,totals:{rental:{cash:90000},depositIn:{cheque:200000}}});
     expect((await manager.get(`/api/cash/day?branchId=${rak}`).expect(200)).body.openingCashCents).toBeNull();
@@ -229,8 +229,8 @@ describe('cash closing', () => {
       { kind: 'deposit_in', method: 'cash', amountCents: 100000 },
     ]);
     await manager.post(`/api/contracts/${k.id}/payments`).set(CSRF).set('Idempotency-Key', randomUUID()).send({ kind: 'deposit_out', method: 'cash', amountCents: 100000 }).expect(201);
-    await employee.post('/api/cash/expenses').set(CSRF).send({ branchId: cas, category: 'washing', amountCents: 10000, method: 'cash' }).expect(201);
-    await employee.post('/api/cash/expenses').set(CSRF).send({ branchId: cas, category: 'repair', amountCents: 90000, method: 'transfer' }).expect(201);
+    await employee.post('/api/cash/expenses').set(CSRF).set('Idempotency-Key',randomUUID()).send({ branchId: cas, category: 'washing', amountCents: 10000, method: 'cash' }).expect(201);
+    await employee.post('/api/cash/expenses').set(CSRF).set('Idempotency-Key',randomUUID()).send({ branchId: cas, category: 'repair', amountCents: 90000, method: 'transfer' }).expect(201);
     const day = (await employee.get(`/api/cash/day?branchId=${cas}`).expect(200)).body;
     expect(day.expectedCashCents).toBe(50000 + 100000 - 100000 - 10000);
     expect(day.totals.depositIn).toMatchObject({ cheque: 300000, cash: 100000 });
@@ -245,7 +245,7 @@ describe('cash closing', () => {
     await manager.post('/api/cash/close').set(CSRF).send({ branchId: cas, date: today(), countedCashCents: 40000 }).expect(409);
     await manager.post('/api/cash/close').set(CSRF).send({ branchId: cas, date: at(2).slice(0, 10), countedCashCents: 0 }).expect(400);
     // A movement after the closing is visible as a change since the closing.
-    await employee.post('/api/cash/expenses').set(CSRF).send({ branchId: cas, category: 'parking', amountCents: 500, method: 'cash' }).expect(201);
+    await employee.post('/api/cash/expenses').set(CSRF).set('Idempotency-Key',randomUUID()).send({ branchId: cas, category: 'parking', amountCents: 500, method: 'cash' }).expect(201);
     const after = (await employee.get(`/api/cash/day?branchId=${cas}`).expect(200)).body;
     expect(after.closing).toMatchObject({ countedCashCents: 39000, differenceCents: -1000, changedSince: true });
     expect((await employee.get('/api/cash/closings').expect(200)).body.items).toHaveLength(1);
@@ -308,7 +308,7 @@ describe('reports', () => {
       { kind: 'deposit_in', method: 'cheque', amountCents: 300000 },
     ]);
     await manager.post(`/api/contracts/${k.id}/payments`).set(CSRF).set('Idempotency-Key', randomUUID()).send({ kind: 'deposit_kept', method: 'cheque', amountCents: 20000, reason: 'Rayure' }).expect(201);
-    await employee.post('/api/cash/expenses').set(CSRF).send({ branchId: cas, category: 'fuel', amountCents: 15000, method: 'cash', supplier: '=HYPERLINK("x")' }).expect(201);
+    await employee.post('/api/cash/expenses').set(CSRF).set('Idempotency-Key',randomUUID()).send({ branchId: cas, category: 'fuel', amountCents: 15000, method: 'cash', supplier: '=HYPERLINK("x")' }).expect(201);
     const q = `from=${today()}&to=${today()}`;
     await employee.get(`/api/reports/summary?${q}`).expect(403);
     const s = (await manager.get(`/api/reports/summary?${q}`).expect(200)).body;

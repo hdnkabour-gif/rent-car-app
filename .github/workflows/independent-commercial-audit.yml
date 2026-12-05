@@ -1,7 +1,7 @@
-name: Independent duplicate money audit
+name: Expense and partial refund operation review
 on:
   push:
-    branches: ['astra/independent-money-replay-20261205']
+    branches: ['astra/expense-refund-idempotency-20261205']
     paths:
       - '.github/workflows/independent-commercial-audit.yml'
       - 'server/**'
@@ -37,5 +37,5 @@ jobs:
       - run: createdb -h localhost -U fleetora_ci fleetora_ci_test
       - name: Typecheck
         run: npm run typecheck
-      - name: Reproduce only new partial refund and expense replay cases
+      - name: Verify targeted replay regression cases
         run: npm run test -w @fleetora/server -- test/rental-refund.test.ts test/slice5.test.ts -t 'AUDIT RC'

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import express, { Router } from 'express';
 import { z } from 'zod';
 import { withTransaction, type Db, type Queryable } from '../db/pool.js';
@@ -39,7 +40,7 @@ const ExpenseBody = z
   .strict();
 
 /** Inserts an expense (used by the expenses API and by maintenance records paid on the spot). */
-export async function insertExpense(tx: Queryable, auth: ResolvedSession, b: z.infer<typeof ExpenseBody>): Promise<string> {
+export async function insertExpense(tx: Queryable, auth: ResolvedSession, b: z.infer<typeof ExpenseBody>, operation: { id: string; hash: string } | null = null): Promise<string> {
   assertBranchInScope(auth, b.branchId);
   if (b.vehicleId) {
     const v = await tx.query<{ branch_id: string }>('SELECT branch_id FROM vehicles WHERE id = $1', [b.vehicleId]);
@@ -56,9 +57,9 @@ export async function insertExpense(tx: Queryable, auth: ResolvedSession, b: z.i
   const future = await tx.query<{ f: boolean }>(`SELECT coalesce($1::date, (now() AT TIME ZONE '${TZ}')::date) > (now() AT TIME ZONE '${TZ}')::date AS f`, [b.spentOn ?? null]);
   if (future.rows[0]!.f) throw new AppError(400, 'validation_failed', 'An expense cannot be in the future', [{ path: 'spentOn', message: 'Future date' }]);
   const { rows } = await tx.query<{ id: string }>(
-    `INSERT INTO expenses (branch_id, vehicle_id, category, amount_cents, method, spent_on, supplier, reference, notes, receipt_file_id, created_by)
-     VALUES ($1, $2, $3, $4, $5, coalesce($6::date, (now() AT TIME ZONE '${TZ}')::date), $7, $8, $9, $10, $11) RETURNING id`,
-    [b.branchId, b.vehicleId ?? null, b.category, b.amountCents, b.method, b.spentOn ?? null, b.supplier, b.reference, b.notes, b.receiptFileId ?? null, auth.user.id],
+    `INSERT INTO expenses (branch_id, vehicle_id, category, amount_cents, method, spent_on, supplier, reference, notes, receipt_file_id, created_by, operation_id, operation_hash)
+     VALUES ($1, $2, $3, $4, $5, coalesce($6::date, (now() AT TIME ZONE '${TZ}')::date), $7, $8, $9, $10, $11, $12, $13) RETURNING id`,
+    [b.branchId, b.vehicleId ?? null, b.category, b.amountCents, b.method, b.spentOn ?? null, b.supplier, b.reference, b.notes, b.receiptFileId ?? null, auth.user.id, operation?.id ?? null, operation?.hash ?? null],
   );
   return rows[0]!.id;
 }
@@ -208,15 +209,41 @@ export function cashRouter(db: Db, config: AppConfig, storage: FileStorage): Rou
     res.status(201).json({ fileId: file.id });
   });
 
+  // Operation lookup is scoped to the original recorder and branch. No payload
+  // or receipt contents are disclosed. It lets a browser resolve a lost response.
+  r.get('/expenses/operations/:operationId', requirePermission(db, 'expenses.record'), async (req, res) => {
+    const { operationId } = parseParams(z.object({ operationId: z.uuid() }), req);
+    const { branchId } = parseQuery(z.object({ branchId: z.uuid() }), req);
+    const auth = res.locals.auth!;
+    assertBranchInScope(auth, branchId);
+    const found = (await db.query('SELECT id, operation_id FROM expenses WHERE operation_id=$1 AND branch_id=$2 AND created_by=$3', [operationId, branchId, auth.user.id])).rows[0];
+    if (!found) throw notFound('Expense operation not found');
+    res.json({ id: found.id, operationId: found.operation_id });
+  });
+
   r.post('/expenses', requirePermission(db, 'expenses.record'), async (req, res) => {
     const b = parseBody(ExpenseBody, req);
     const auth = res.locals.auth!;
-    const id = await withTransaction(db, async (tx) => {
-      const id = await insertExpense(tx, auth, b);
-      await recordAudit(tx, { ...auditContext(req, res), action: 'expense.create', targetType: 'branch', targetId: b.branchId, metadata: { expenseId: id, category: b.category, amountCents: b.amountCents, method: b.method } });
-      return id;
+    assertBranchInScope(auth, b.branchId);
+    const key = z.uuid().safeParse(req.get('Idempotency-Key'));
+    if (!key.success) throw new AppError(400, 'payment_operation_required', 'Reload the application before recording an expense');
+    const operationId = key.data.toLowerCase();
+    // Hash the validated, normalized request, including the requested date
+    // (null is intentionally distinct from an explicit date, even across midnight).
+    const hash = createHash('sha256').update(JSON.stringify([b.branchId,b.vehicleId??null,b.category,b.amountCents,b.method,b.spentOn??null,b.supplier,b.reference,b.notes,b.receiptFileId??null])).digest('hex');
+    const out = await withTransaction(db, async (tx) => {
+      await tx.query('SELECT pg_advisory_xact_lock(hashtext($1))', ['expense-operation:'+operationId]);
+      const existing = (await tx.query('SELECT id, branch_id, created_by, operation_hash FROM expenses WHERE operation_id=$1',[operationId])).rows[0];
+      if (existing) {
+        if (existing.branch_id !== b.branchId || existing.created_by !== auth.user.id || existing.operation_hash !== hash)
+          throw new AppError(409,'payment_operation_conflict','This operation was already recorded with different details');
+        return { id: existing.id, replayed: true };
+      }
+      const id = await insertExpense(tx, auth, b, {id: operationId, hash});
+      await recordAudit(tx, { ...auditContext(req, res), action: 'expense.create', targetType: 'branch', targetId: b.branchId, metadata: { expenseId: id, operationId, category: b.category, amountCents: b.amountCents, method: b.method } });
+      return { id, replayed: false };
     });
-    res.status(201).json({ id });
+    res.status(out.replayed ? 200 : 201).json(out);
   });
 
   r.post('/expenses/:id/reverse', requirePermission(db, 'payments.reverse'), async (req, res) => {

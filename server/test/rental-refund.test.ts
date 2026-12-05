@@ -64,7 +64,7 @@ async function paymentsCsv(from = today(), to = from) {
 const sumBy = (rows: Array<Record<string, string> & { cents: number }>, heading: string) =>
   rows.filter((r) => r.Rubrique === heading).reduce((a, r) => a + r.cents, 0);
 const refund = (agent: TestAgent, contractId: string, paymentId: string, body: Record<string, unknown>) =>
-  agent.post(`/api/contracts/${contractId}/payments/${paymentId}/refund`).set(CSRF).send(body);
+  agent.post(`/api/contracts/${contractId}/payments/${paymentId}/refund`).set(CSRF).set('Idempotency-Key',randomUUID()).send(body);
 
 beforeAll(async () => {
   ctx = await setupTestApp();

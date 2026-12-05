@@ -102,6 +102,7 @@ export interface Payment {
   amountCents: number;
   reference: string | null;
   reason: string | null;
+  refundsId?: string | null;
   reversesId: string | null;
   reversedBy: string | null;
   createdAt: string;
