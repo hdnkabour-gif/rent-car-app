@@ -254,6 +254,18 @@ describe('cash closing', () => {
 });
 
 describe('maintenance by km and date (BR-16)', () => {
+  it('AUDIT paid maintenance retry must not duplicate its linked expense',async()=>{
+    const endpoint=`/api/maintenance/vehicles/${car}/records`;
+    const key='9b6a78f4-cc8b-4f5e-9b3c-b983a65c0149';
+    const body={item:'oil_change',doneOn:today(),km:1000,garage:'AUDIT garage',costCents:10000,paidWith:'cash'};
+    const submit=()=>manager.post(endpoint).set(CSRF).set('Idempotency-Key',key).send(body);
+    const pair=await Promise.all([submit(),submit()]);
+    const records=(await manager.get(`/api/maintenance/vehicles/${car}`).expect(200)).body.records;
+    const expenses=(await manager.get('/api/cash/expenses').expect(200)).body.items.filter((e:{category:string})=>e.category==='maintenance');
+    console.log('MAINTENANCE-REPLAY',JSON.stringify({statuses:pair.map(x=>x.status),records:records.length,expenses:expenses.length,amount:expenses.reduce((sum:number,e:{amountCents:number})=>sum+e.amountCents,0)}));
+    expect(records).toHaveLength(1);expect(expenses).toHaveLength(1);
+  });
+
   it('plans become soon/due from the vehicle mileage or the date; recording the work resets them and books the expense', async () => {
     const months = new Date(Date.now() - 7 * 30 * 86400_000).toISOString().slice(0, 10);
     const oil = (await manager.post(`/api/maintenance/vehicles/${car}/plans`).set(CSRF).send({ item: 'oil_change', intervalKm: 1500, lastDoneKm: 0 }).expect(201)).body.id;
