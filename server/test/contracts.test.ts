@@ -233,6 +233,24 @@ describe('during and after the rental', () => {
     await manager.post(`/api/contracts/${k.id}/checkin`).set(CSRF).send({ kmIn: 1600, fuelIn: 6 }).expect(409);
   });
 
+  it('FINAL RC13 manager charges whole days exactly once, with reason and audit', async () => {
+    const r=await reserve();
+    const k=(await checkout(employee,r.id).expect(201)).body.contract;
+    await ctx.pool.query(`UPDATE contracts SET out_at=now()-interval '5 days',planned_end_at=now()-interval '26 hours' WHERE id=$1`,[k.id]);
+    await employee.post(`/api/contracts/${k.id}/checkin`).set(CSRF).send({kmIn:1500,fuelIn:6}).expect(200);
+    const charge={decision:'charge',unit:'day',quantity:2,unitCents:30000,reason:'TEST manager confirms two days'};
+    await employee.post(`/api/contracts/${k.id}/late-fee`).set(CSRF).send(charge).expect(403);
+    const out=(await manager.post(`/api/contracts/${k.id}/late-fee`).set(CSRF).send(charge).expect(200)).body;
+    expect(out.contract).toMatchObject({totalCents:k.totalCents+60000,late:{status:'charged',unit:'day',quantity:2,feeCents:60000}});
+    expect(out.balances.restCents).toBe(k.totalCents+60000);
+    await manager.post(`/api/contracts/${k.id}/late-fee`).set(CSRF).send(charge).expect(400);
+    expect(await auditRows(ctx.pool,'contract.late_fee')).toHaveLength(1);
+    const detail=(await manager.get(`/api/contracts/${k.id}`).expect(200)).body;
+    expect(detail.contract.totalCents).toBe(k.totalCents+60000);
+    expect(detail.events.filter((e:{event:string})=>e.event==='late_fee')).toHaveLength(1);
+    console.log('FINAL-RC13-DAY',JSON.stringify({feeCents:60000,authorizedOnly:true,auditCount:1,duplicateRefused:true}));
+  });
+
   it('a manager can decide the late charge directly at the return', async () => {
     const r = await reserve();
     const k = (await checkout(employee, r.id).expect(201)).body.contract;
