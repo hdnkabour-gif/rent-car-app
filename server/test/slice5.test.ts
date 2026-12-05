@@ -128,7 +128,44 @@ describe('expenses', () => {
 });
 
 describe('cash closing', () => {
-  it('BOUNDARY count shortage after ordinary expense keeps operations running but defers variance approval',async()=>{
+  it('BOUNDARY count shortage: cash lock must serialize expense writes with a physical settlement', async () => {
+    const holder = await ctx.pool.connect();
+    let pending: Promise<void> | undefined;
+    let status: number | undefined;
+    let requestError: unknown;
+    let finished = false;
+    let waiting = false;
+    try {
+      await holder.query('BEGIN');
+      const pid = (await holder.query('SELECT pg_backend_pid() AS pid')).rows[0].pid;
+      await holder.query('SELECT pg_advisory_xact_lock(hashtext($1))', ['cash-continuity:' + cas]);
+      pending = employee.post('/api/cash/expenses').set(CSRF)
+        .set('Idempotency-Key', randomUUID())
+        .send({branchId:cas,category:'parking',amountCents:5000,method:'cash'})
+        .then(r => {status = r.status; finished = true;}, e => {requestError=e; finished=true;});
+      for (let i=0; i<50; i++) {
+        const locks = await ctx.pool.query(`SELECT 1 FROM pg_locks h JOIN pg_locks w
+          ON h.locktype=w.locktype AND h.database=w.database AND h.classid=w.classid
+          AND h.objid=w.objid AND h.objsubid=w.objsubid
+          WHERE h.pid=$1 AND h.locktype='advisory' AND h.granted AND NOT w.granted`, [pid]);
+        if (locks.rowCount) {waiting=true; break;}
+        if (finished) break;
+        await new Promise(resolve => setTimeout(resolve,100));
+      }
+      console.log('CASH-LOCK-BOUNDARY',JSON.stringify({finishedBeforeUnlock:finished,lockWaitSeen:waiting,statusBeforeUnlock:status}));
+    } finally {
+      await holder.query('ROLLBACK');
+      holder.release();
+      if (pending) await pending;
+    }
+    if (requestError) throw requestError;
+    expect(status).toBe(201);
+    expect((await ctx.pool.query('SELECT count(*)::int n FROM expenses WHERE branch_id=$1',[cas])).rows[0].n).toBe(1);
+    // A timeout alone is not evidence of serialization: observe the actual lock wait.
+    expect(waiting).toBe(true);
+  },15000);
+
+  it('BOUNDARY prior count shortage after ordinary expense keeps operations running but defers variance approval',async()=>{
     const url='/api/cash/day?branchId='+cas;
     await manager.post('/api/cash/open').set(CSRF).send({branchId:cas,date:today(),amountCents:20000,reason:'TEST opening'}).expect(201);
     await manager.post('/api/cash/close').set(CSRF).send({branchId:cas,date:today(),countedCashCents:19000,notes:'TEST shortage'}).expect(201);
