@@ -61,6 +61,20 @@ const calls = (m: ReturnType<typeof vi.fn>, method: string, url: string) =>
 afterEach(() => vi.unstubAllGlobals());
 
 describe('cash of the day', () => {
+  it('RC17 continuity shows carried balance and permits manager to change review cadence',async()=>{
+    const m=mockFetch(me(['cash.read','cash.close']),(url,init)=>{
+      if(url.startsWith('/api/cash/day'))return json(200,{...day,openingCashCents:80000,openingSource:'carried',balanceKnown:true,netCashMovementCents:40000,expectedCashCents:120000,review:{cadence:'daily',nextReviewDate:'2026-12-05',reviewDue:true,lastCount:null}});
+      if(url==='/api/cash/review-settings'&&init.method==='PUT')return json(200,{cadence:'weekly'});
+      return undefined;
+    });
+    const user=userEvent.setup();renderAt('/cash');
+    expect(await screen.findByText(/Solde reporté \(calculé\)/)).toBeTruthy();
+    expect(screen.getByText('Contrôle à effectuer — les opérations restent disponibles.')).toBeTruthy();
+    expect(screen.queryByRole('form',{name:'Fond de caisse'})).toBeNull();
+    await user.selectOptions(screen.getByLabelText('Fréquence du contrôle'),'weekly');
+    await user.click(screen.getByRole('button',{name:'Enregistrer la fréquence'}));
+    expect(JSON.parse(String(calls(m,'PUT','/api/cash/review-settings')[0]![1]!.body))).toEqual({branchId:B1,cadence:'weekly'});
+  });
   it('RC17 manager records opening cash independently of daily movements', async () => {
     const m=mockFetch(me(['cash.read','cash.close']),(url,init)=>{
       if(url==='/api/cash/open'&&init.method==='POST')return json(201,{openingCashCents:20000});

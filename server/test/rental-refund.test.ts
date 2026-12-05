@@ -33,16 +33,16 @@ async function vehicle(plate: string, dailyRateCents = 10000) {
 }
 
 /** Rent 100.00 for one day, deposit 500.00 cash, returned 2 h late, fee 20.00 charged and paid in one receipt of 120.00. */
-async function paidLateFee(plate: string, method: 'cash' | 'transfer' = 'cash') {
-  const v = await vehicle(plate);
+async function paidLateFee(plate: string, method: 'cash' | 'transfer' = 'cash', options={rate:10000,fee:2000,deposit:50000}) {
+  const v = await vehicle(plate,options.rate);
   const r = (await employee.post('/api/reservations').set(CSRF).send({ customerId: client, vehicleId: v, start: at(0, 0), end: at(1, 0) }).expect(201)).body.reservation;
   const k = (await employee.post('/api/contracts/checkout').set(CSRF)
-    .send({ reservationId: r.id, kmOut: 1000, fuelOut: 8, washedOut: true, documentsOut: ['Carte grise'], payments: [{ kind: 'deposit_in', method: 'cash', amountCents: 50000 }] })
+    .send({ reservationId: r.id, kmOut: 1000, fuelOut: 8, washedOut: true, documentsOut: ['Carte grise'], payments: options.deposit ? [{ kind: 'deposit_in', method: 'cash', amountCents: options.deposit }] : [] })
     .expect(201)).body.contract;
   await ctx.pool.query(`UPDATE contracts SET out_at = now() - interval '2 days', planned_end_at = now() - interval '2 hours' WHERE id = $1`, [k.id]);
   await employee.post(`/api/contracts/${k.id}/checkin`).set(CSRF).send({ kmIn: 1100, fuelIn: 8 }).expect(200);
-  await manager.post(`/api/contracts/${k.id}/late-fee`).set(CSRF).send({ decision: 'charge', unit: 'hour', quantity: 1, unitCents: 2000 }).expect(200);
-  await manager.post(`/api/contracts/${k.id}/payments`).set(CSRF).send({ kind: 'rental', method, amountCents: k.totalCents + 2000 }).expect(201);
+  await manager.post(`/api/contracts/${k.id}/late-fee`).set(CSRF).send({ decision: 'charge', unit: 'hour', quantity: 1, unitCents: options.fee }).expect(200);
+  await manager.post(`/api/contracts/${k.id}/payments`).set(CSRF).send({ kind: 'rental', method, amountCents: k.totalCents + options.fee }).expect(201);
   const detail = (await manager.get(`/api/contracts/${k.id}`).expect(200)).body;
   const receipt = detail.payments.find((p: { kind: string }) => p.kind === 'rental');
   return { k, receipt };
@@ -86,6 +86,17 @@ afterAll(async () => {
 });
 
 describe('RC-03 partial rental refund after a paid late fee is waived', () => {
+  it('RC17 continuity exact 200 opening + 900 rental - 300 actual refund = 800 cash and 600 income',async()=>{
+    await manager.post('/api/cash/open').set(CSRF).send({branchId:cas,date:today(),amountCents:20000,reason:'TEST counted opening'}).expect(201);
+    const {k,receipt}=await paidLateFee('TEST-EXACT-17','cash',{rate:60000,fee:30000,deposit:0});
+    await manager.post(`/api/contracts/${k.id}/late-fee`).set(CSRF).send({decision:'waive',reason:'TEST'}).expect(200);
+    await refund(manager,k.id,receipt.id,{amountCents:30000,method:'cash',reason:'TEST refund'}).expect(201);
+    expect((await manager.get(`/api/cash/day?branchId=${cas}`).expect(200)).body).toMatchObject({openingCashCents:20000,netCashMovementCents:60000,expectedCashCents:80000,totals:{rental:{cash:60000},depositIn:{cash:0}}});
+    const report=(await manager.get(`/api/reports/summary?from=${today()}&to=${today()}`).expect(200)).body;
+    expect(report.income).toMatchObject({rentalCents:60000,totalCents:60000});
+    expect(sumBy(await paymentsCsv(),'Location')).toBe(60000);
+    await manager.post('/api/cash/close').set(CSRF).send({branchId:cas,date:today(),countedCashCents:80000}).expect(201);
+  });
   it('RC17 opening cash stays outside rental refunds, deposit and accountant exports', async () => {
     await manager.post('/api/cash/open').set(CSRF).send({branchId:cas,date:today(),amountCents:20000,reason:'TEST physical opening'}).expect(201);
     const {k,receipt}=await paidLateFee('TEST-OPEN-FLOAT');
