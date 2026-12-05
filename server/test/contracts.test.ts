@@ -309,6 +309,44 @@ describe('during and after the rental', () => {
   });
 });
 
+describe('FINAL commercial cancellation and damage acceptance', () => {
+  it('FINAL RC05 cancels quoted guarantee before checkout, frees booking and preserves audit without money', async () => {
+    const r=await reserve(car,at(1,10),at(4,10));
+    const before=(await employee.get(`/api/reservations/${r.id}`).expect(200)).body.reservation;
+    expect(before.depositCents).toBe(300000);
+    await employee.post(`/api/reservations/${r.id}/cancel`).set(CSRF).send({reason:'TEST client cancelled before checkout'}).expect(200);
+    const after=(await employee.get(`/api/reservations/${r.id}`).expect(200)).body.reservation;
+    expect(after).toMatchObject({status:'cancelled',depositCents:300000});
+    expect((await ctx.pool.query('SELECT count(*)::int n FROM payments')).rows[0].n).toBe(0);
+    expect((await ctx.pool.query('SELECT count(*)::int n FROM contracts')).rows[0].n).toBe(0);
+    expect(await auditRows(ctx.pool,'reservation.cancel')).toHaveLength(1);
+    await checkout(employee,r.id).expect(409);
+    const replacement=await reserve(car,at(1,10),at(4,10));
+    expect(replacement.id).not.toBe(r.id);
+    console.warn('FINAL-RC05',JSON.stringify({quotedGuarantee:300000,collected:0,cancelAudit:1,rebooked:true}));
+  });
+
+  it('FINAL RC14 damage photo and authorized retention are auditable, refund remaining guarantee', async () => {
+    const r=await reserve();
+    const k=(await checkout(employee,r.id,{payments:[{kind:'deposit_in',method:'cash',amountCents:200000}]}).expect(201)).body.contract;
+    const pic=(await employee.post(`/api/contracts/${k.id}/photos?phase=in`).set(CSRF).set('Content-Type','image/jpeg').send(JPEG).expect(201)).body;
+    await employee.get(`/api/contracts/${k.id}/files/${pic.fileId}`).expect(200);
+    const retain={kind:'deposit_kept',method:'cash',amountCents:30000,reason:'TEST damage; photo '+pic.fileId};
+    const post=(agent:TestAgent,body:Record<string,unknown>,key=randomUUID())=>agent.post(`/api/contracts/${k.id}/payments`).set(CSRF).set('Idempotency-Key',key).send(body);
+    await post(employee,retain).expect(403);
+    await post(manager,{...retain,reason:null}).expect(400);
+    const key=randomUUID();
+    await post(manager,retain,key).expect(201);
+    await post(manager,retain,key).expect(200);
+    const final=(await post(manager,{kind:'deposit_out',method:'cash',amountCents:170000}).expect(201)).body.balances;
+    expect(final).toMatchObject({depositHeldCents:0,depositKeptCents:30000,depositReturnedCents:170000,paidCents:0});
+    const audit=await auditRows(ctx.pool,'payment.deposit_kept');
+    expect(audit).toHaveLength(1);
+    expect(await auditRows(ctx.pool,'contract.photo')).toHaveLength(1);
+    console.warn('FINAL-RC14',JSON.stringify({guarantee:200000,retained:30000,refunded:170000,photoAccessible:true,employeeDenied:true,retentionAudit:1}));
+  });
+});
+
 describe('contract template and driver rules', () => {
   it('each saved template is a new version; existing contracts keep the version they were made with', async () => {
     const body = { title: 'CONTRAT DE LOCATION', handedDocuments: ['Carte grise', 'Assurance', 'Vignette'], responsibilityClause: 'Le conducteur est responsable.', termsTitle: 'CONDITIONS GÉNÉRALES', terms: [{ title: 'ART 01', body: 'Texte démo.' }, { title: 'ART 10', body: 'La journée de location correspond à 24 heures.' }] };
