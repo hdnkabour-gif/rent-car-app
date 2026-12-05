@@ -15,12 +15,22 @@ type Method = (typeof METHODS)[number];
 type ByMethod = Record<Method, number>;
 const CATEGORIES = ['fuel', 'washing', 'maintenance', 'repair', 'tyres', 'insurance', 'tax', 'parking', 'rent', 'salary', 'office', 'other'] as const;
 
+type Cadence='daily'|'weekly'|'monthly'|'manual';
+interface CashReview {cadence:Cadence;nextReviewDate:string|null;reviewDue:boolean;lastCount:{id:string;date:string;countedCashCents:number;expectedCashCents:number;differenceCents:number;balanceKnown:boolean;adjusted:boolean;at:string}|null}
 interface Day {
   date: string;
   totals: { rental: ByMethod; depositIn: ByMethod; depositOut: ByMethod; depositKept: ByMethod; expenses: ByMethod };
   expectedCashCents: number;
+  openingCashCents?: number | null;
+  netCashMovementCents?: number;
+  balanceKnown?:boolean;
+  openingSource?:'initial'|'carried'|'unknown';
+  netAdjustmentsCents?:number;
+  review?:CashReview;
+  adjustments?:Array<{id:string;kind:'deposit'|'withdrawal'|'variance';signedCents:number;reason:string;at:string;by:string|null}>;
+  opening?: { amountCents: number; reason: string; at: string; by: string } | null;
   movements: Array<{ at: string; source: string; kind: string; method: Method; amountCents: number; signedCashCents: number; direction: number; label: string | null; by: string | null }>;
-  closing: { expectedCashCents: number; countedCashCents: number; differenceCents: number; notes: string | null; at: string; by: string | null; changedSince: boolean } | null;
+  closing: { balanceKnown?:boolean; expectedCashCents: number; countedCashCents: number; differenceCents: number; notes: string | null; at: string; by: string | null; changedSince: boolean } | null;
 }
 interface Expense {
   id: string;
@@ -48,7 +58,7 @@ export function CashPage() {
 }
 
 function Cash({ branches }: { branches: Branch[] }) {
-  const { can } = useAuth();
+  const { can, me } = useAuth();
   const { t, lang, formatDateTime } = useI18n();
   const [branchId, setBranchId] = useState(branches[0]!.id);
   const [date, setDate] = useState(todayCasa());
@@ -107,10 +117,19 @@ function Cash({ branches }: { branches: Branch[] }) {
       ) : (
         <>
           <div className="card cash-hero">
-            <span className="muted small">{t('cash.expected')}</span>
+            <span className="muted small">{day.data.balanceKnown===false?t('cash.provisionalNet'):t('cash.expected')}</span>
             <strong className="cash-big">{m(day.data.expectedCashCents)}</strong>
-            <span className="small muted">{t('cash.expectedHint')}</span>
+            <span className="small muted">{t('cash.openingExpectedHint')}</span>
+            {day.data.balanceKnown===false&&<p className="alert" role="status">{t('cash.initialUnknown')}</p>}
+            <span>{t(day.data.openingSource==='carried'?'cash.carried':'cash.opening')}: {day.data.openingCashCents == null ? t('cash.openingMissing') : m(day.data.openingCashCents)}</span>
+            {day.data.netCashMovementCents !== undefined && <span>{t('cash.netMovements')}: {m(day.data.netCashMovementCents)}</span>}
+            {day.data.netAdjustmentsCents!==undefined&&<span>{t('cash.adjustments')}: {m(day.data.netAdjustmentsCents)}</span>}
+            {day.data.opening && <span className="small muted">{day.data.opening.by} · {formatDateTime(day.data.opening.at)} · {day.data.opening.reason}</span>}
           </div>
+          {!day.data.closing && day.data.balanceKnown !== true && day.data.openingCashCents == null && date === todayCasa() && me?.user.role === 'manager' && can('cash.close') && <OpeningCard key={`${branchId}:${date}`} branchId={branchId} date={date} onDone={() => reloadAll(t('common.saved'))} />}
+          {day.data.review&&<ReviewCard key={`${branchId}:${date}:${day.data.review.cadence}`} branchId={branchId} review={day.data.review} canConfigure={me?.user.role==='manager'&&can('cash.close')&&date===todayCasa()} onDone={()=>reloadAll(t('common.saved'))}/>}
+          {day.data.balanceKnown===true&&me?.user.role==='manager'&&can('cash.close')&&date===todayCasa()&&<AdjustmentCard key={branchId+date} branchId={branchId} review={day.data.review} onDone={()=>reloadAll(t('common.saved'))}/>}
+          {Boolean(day.data.adjustments?.length)&&<div className="card"><h2>{t('cash.adjustments')}</h2><ul className="plain-list">{day.data.adjustments?.map(a=><li key={a.id}>{t(`cash.adjustment.${a.kind}` as MessageKey)} · {m(a.signedCents)} · {a.reason} · {a.by} · {formatDateTime(a.at)}</li>)}</ul></div>}
           <div className="card">
             <h2>{t('cash.byMethod')}</h2>
             <div className="table-wrap">
@@ -173,7 +192,7 @@ function Cash({ branches }: { branches: Branch[] }) {
               </ul>
             )}
           </div>
-          <ClosingCard day={day.data} branchId={branchId} canClose={can('cash.close')} onDone={() => reloadAll(t('common.saved'))} />
+          <ClosingCard key={`${branchId}:${date}`} day={day.data} branchId={branchId} canClose={can('cash.close')} onDone={() => reloadAll(t('common.saved'))} />
         </>
       )}
       {can('expenses.record') && <ExpenseForm branchId={branchId} date={date} onDone={() => reloadAll(t('exp.saved'))} />}
@@ -196,6 +215,40 @@ function Cash({ branches }: { branches: Branch[] }) {
   );
 }
 
+const CADENCES:Cadence[]=['daily','weekly','monthly','manual'];
+function ReviewCard({branchId,review,canConfigure,onDone}:{branchId:string;review:CashReview;canConfigure:boolean;onDone:()=>void}) {
+  const {t,lang,formatDate}=useI18n();
+  const [cadence,setCadence]=useState(review.cadence),[busy,setBusy]=useState(false),[error,setError]=useState<string|null>(null);
+  const save=async(e:FormEvent)=>{e.preventDefault();if(busy||!canConfigure)return;setBusy(true);setError(null);try{await api('/cash/review-settings',{method:'PUT',body:{branchId,cadence}});onDone();}catch(e){setError(t(errorKey(e)));}finally{setBusy(false);}};
+  return <div className="card"><h2>{t('cash.review')}</h2><p>{t(`cash.cadence.${review.cadence}` as MessageKey)} · {review.nextReviewDate?formatDate(review.nextReviewDate):'—'}</p>{review.reviewDue&&<p className="alert" role="status">{t('cash.reviewDue')}</p>}{review.lastCount&&<p>{t('cash.lastCount')}: {formatDate(review.lastCount.date)} · {formatMoney(review.lastCount.countedCashCents,lang)} · {t(review.lastCount.adjusted?'cash.varianceAdjusted':review.lastCount.balanceKnown?'cash.countRecorded':'cash.initialUnknown')}</p>}{canConfigure&&<form onSubmit={e=>void save(e)}><label className="field"><span>{t('cash.reviewCadence')}</span><select value={cadence} onChange={e=>setCadence(e.target.value as Cadence)}>{CADENCES.map(c=><option key={c} value={c}>{t(`cash.cadence.${c}` as MessageKey)}</option>)}</select></label>{error&&<p role="alert">{error}</p>}<button type="submit" className="btn" disabled={busy||cadence===review.cadence}>{t('cash.saveCadence')}</button></form>}</div>;
+}
+function AdjustmentCard({branchId,review,onDone}:{branchId:string;review?:CashReview;onDone:()=>void}) {
+  const {t}=useI18n();
+  const [kind,setKind]=useState<'deposit'|'withdrawal'|'variance'>('deposit');
+  const [amount,setAmount]=useState(''),[reason,setReason]=useState(''),[busy,setBusy]=useState(false),[error,setError]=useState<string|null>(null);
+  const [requestId,setRequestId]=useState(()=>crypto.randomUUID());
+  const c=review?.lastCount;const variance=Boolean(c?.balanceKnown&&!c.adjusted&&c.differenceCents!==0);
+  const cents=parseMoney(amount);
+  const signed=kind==='variance'?(variance?c!.differenceCents:0):cents===null?0:kind==='withdrawal'?-cents:cents;
+  const valid=Number.isSafeInteger(signed)&&signed!==0&&Math.abs(signed)<=10_000_000_000&&reason.trim().length>=3;
+  const submit=async(e:FormEvent)=>{e.preventDefault();if(!valid||busy)return;setBusy(true);setError(null);try{await api('/cash/adjustments',{method:'POST',body:{id:requestId,branchId,kind,signedCents:signed,reason:reason.trim(),...(kind==='variance'?{closingId:c!.id}:{})}});setRequestId(crypto.randomUUID());setAmount('');setReason('');setKind('deposit');onDone();}catch(e){setError(t(errorKey(e)));}finally{setBusy(false);}};
+  return <form className="card" onSubmit={e=>void submit(e)} aria-label={t('cash.adjustments')}><h2>{t('cash.adjustments')}</h2><p>{t('cash.adjustmentHint')}</p><label className="field"><span>{t('cash.adjustmentType')}</span><select value={kind} onChange={e=>setKind(e.target.value as typeof kind)}><option value="deposit">{t('cash.adjustment.deposit')}</option><option value="withdrawal">{t('cash.adjustment.withdrawal')}</option>{variance&&<option value="variance">{t('cash.adjustment.variance')}</option>}</select></label>{kind!=='variance'&&<label className="field"><span>{t('exp.amount')}</span><input inputMode="decimal" value={amount} onChange={e=>setAmount(e.target.value)}/></label>}<label className="field"><span>{t('cash.notes')}</span><input maxLength={500} value={reason} onChange={e=>setReason(e.target.value)}/></label>{error&&<p role="alert">{error}</p>}<button type="submit" className="btn" disabled={!valid||busy}>{t('cash.confirmAdjustment')}</button></form>;
+}
+
+function OpeningCard({branchId,date,onDone}:{branchId:string;date:string;onDone:()=>void}) {
+  const {t}=useI18n();
+  const [amount,setAmount]=useState('');
+  const [reason,setReason]=useState('');
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState<string|null>(null);
+  const [saved,setSaved]=useState(false);
+  const cents=parseMoney(amount);
+  const valid=cents!==null && Number.isSafeInteger(cents) && cents>=0 && cents<=10_000_000_000 && reason.trim().length>=3;
+  const submit=async(e:FormEvent)=>{e.preventDefault();if(!valid||busy||saved)return;setBusy(true);setError(null);try{await api('/cash/open',{method:'POST',body:{branchId,date,amountCents:cents,reason:reason.trim()}});setSaved(true);onDone();}catch(err){setError(err instanceof ApiError && err.code==='already_opened'?t('cash.alreadyOpened'):t(errorKey(err)));}finally{setBusy(false);}};
+  if(saved)return null;
+  return <form className="card" onSubmit={e=>void submit(e)} aria-label={t('cash.opening')}><h2>{t('cash.opening')}</h2><p className="muted">{t('cash.openingHint')}</p><label className="field"><span>{t('cash.opening')}</span><input inputMode="decimal" dir="ltr" value={amount} onChange={e=>setAmount(e.target.value)} /></label><label className="field"><span>{t('cash.notes')}</span><input maxLength={500} value={reason} onChange={e=>setReason(e.target.value)} /></label>{error&&<p className="alert alert-error" role="alert">{error}</p>}<div className="actions"><button type="submit" className="btn btn-primary" disabled={!valid||busy}>{t('cash.confirmOpening')}</button></div></form>;
+}
+
 function ClosingCard({ day, branchId, canClose, onDone }: { day: Day; branchId: string; canClose: boolean; onDone: () => void }) {
   const { t, lang, formatDateTime } = useI18n();
   const [counted, setCounted] = useState('');
@@ -206,6 +259,7 @@ function ClosingCard({ day, branchId, canClose, onDone }: { day: Day; branchId: 
     return (
       <div className="card">
         <h2>{t('cash.close')}</h2>
+        {day.closing.balanceKnown===false&&<p>{t('cash.initialUnknown')}</p>}
         <p>{t('cash.closed', { time: formatDateTime(day.closing.at), name: day.closing.by ?? '—', counted: m(day.closing.countedCashCents), expected: m(day.closing.expectedCashCents), diff: m(day.closing.differenceCents) })}</p>
         {day.closing.notes && <p className="small">« {day.closing.notes} »</p>}
         {day.closing.changedSince && <p className="alert alert-error">{t('cash.changedSince')}</p>}

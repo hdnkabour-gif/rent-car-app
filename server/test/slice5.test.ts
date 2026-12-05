@@ -127,6 +127,100 @@ describe('expenses', () => {
 });
 
 describe('cash closing', () => {
+  it('RC17 continuity carries only calculated cash across skipped days and keeps operations running',async()=>{
+    const d=(offset:number)=>{const x=new Date(today()+'T12:00:00Z');x.setUTCDate(x.getUTCDate()+offset);return x.toISOString().slice(0,10);};
+    const url=(date:string,branch=cas)=>`/api/cash/day?branchId=${branch}&date=${date}`;
+    const managerId=(await ctx.pool.query("SELECT id FROM users WHERE email='m@example.test'")).rows[0].id;
+    const employeeId=(await ctx.pool.query("SELECT id FROM users WHERE email='e@example.test'")).rows[0].id;
+    // No starting count or manager approval: ordinary authorized work is still possible.
+    const k=await openContract([]);
+    await employee.post('/api/cash/expenses').set(CSRF).send({branchId:cas,category:'parking',amountCents:1000,method:'cash'}).expect(201);
+    expect((await employee.get(url(today())).expect(200)).body).toMatchObject({balanceKnown:false,openingCashCents:null,netCashMovementCents:-1000});
+    // Time-shifted, synthetic ledger fixture only; never update historical ledger rows.
+    await ctx.pool.query('INSERT INTO cash_openings(branch_id,business_date,amount_cents,reason,opened_by) VALUES($1,$2,20000,$3,$4)',[cas,d(-9),'TEST initial counted amount',managerId]);
+    const receipt=(await ctx.pool.query(`INSERT INTO payments(contract_id,branch_id,kind,method,amount_cents,created_by,created_at) VALUES($1,$2,'rental','cash',90000,$3,$4::date+interval '12 hours') RETURNING id`,[k.id,cas,employeeId,d(-9)])).rows[0].id;
+    await ctx.pool.query(`INSERT INTO payments(contract_id,branch_id,kind,method,amount_cents,refunds_id,reason,created_by,created_at) VALUES($1,$2,'rental_refund','cash',30000,$3,'TEST refund',$4,$5::date+interval '13 hours')`,[k.id,cas,receipt,managerId,d(-9)]);
+    await ctx.pool.query(`INSERT INTO payments(contract_id,branch_id,kind,method,amount_cents,created_by,created_at) VALUES($1,$2,'rental','cash',50000,$3,$4::date+interval '12 hours'),($1,$2,'deposit_in','cheque',200000,$3,$4::date+interval '13 hours')`,[k.id,cas,employeeId,d(-8)]);
+    await employee.post('/api/cash/expenses').set(CSRF).send({branchId:cas,category:'washing',amountCents:10000,method:'cash',spentOn:d(-8)}).expect(201);
+    expect((await employee.get(url(d(-10))).expect(200)).body).toMatchObject({balanceKnown:false,openingCashCents:null});
+    expect((await employee.get(url(d(-9))).expect(200)).body).toMatchObject({openingSource:'initial',openingCashCents:20000,netCashMovementCents:60000,expectedCashCents:80000});
+    expect((await employee.get(url(d(-8))).expect(200)).body).toMatchObject({openingSource:'carried',openingCashCents:80000,netCashMovementCents:40000,expectedCashCents:120000});
+    expect((await employee.get(url(d(-1))).expect(200)).body).toMatchObject({openingCashCents:120000,expectedCashCents:120000,review:{lastCount:null}});
+    expect((await employee.get(url(today())).expect(200)).body).toMatchObject({openingCashCents:120000,expectedCashCents:119000});
+    expect((await manager.get(url(today(),rak)).expect(200)).body).toMatchObject({balanceKnown:false,openingCashCents:null});
+    await employee.get(url(today(),rak)).expect(403);
+    const counts=async()=> (await ctx.pool.query('SELECT (SELECT count(*) FROM payments)::int AS payments,(SELECT count(*) FROM cash_openings)::int AS openings,(SELECT count(*) FROM cash_closings)::int AS closings')).rows[0];
+    const before=await counts();await employee.get(url(today())).expect(200);await employee.get(url(today())).expect(200);expect(await counts()).toEqual(before);
+    await manager.post('/api/cash/open').set(CSRF).send({branchId:cas,date:today(),amountCents:120000,reason:'TEST duplicate opening'}).expect(409);
+    await employee.put('/api/cash/review-settings').set(CSRF).send({branchId:cas,cadence:'weekly'}).expect(403);
+    for(const [cadence,due] of [['daily',true],['weekly',true],['monthly',false],['manual',false]] as const){
+      await manager.put('/api/cash/review-settings').set(CSRF).send({branchId:cas,cadence}).expect(200);
+      const day=(await employee.get(url(today())).expect(200)).body;
+      expect(day.review).toMatchObject({cadence,reviewDue:due,lastCount:null});
+      expect(day.expectedCashCents).toBe(119000);
+    }
+    // Close on manager's chosen day, not at the cadence boundary. Count does not erase the difference.
+    await manager.post('/api/cash/close').set(CSRF).send({branchId:cas,date:today(),countedCashCents:117000,notes:'TEST unexplained 20 MAD'}).expect(201);
+    const closed=(await employee.get(url(today())).expect(200)).body;
+    expect(closed).toMatchObject({expectedCashCents:119000,review:{lastCount:{countedCashCents:117000,differenceCents:-2000,balanceKnown:true,adjusted:false}}});
+    const id='11111111-1111-4111-8111-111111111111';
+    const adjustment={id,branchId:cas,kind:'variance',signedCents:-2000,reason:'TEST approved shortage',closingId:closed.review.lastCount.id};
+    await employee.post('/api/cash/adjustments').set(CSRF).send(adjustment).expect(403);
+    await manager.post('/api/cash/adjustments').set(CSRF).send({...adjustment,signedCents:-1000}).expect(409);
+    await manager.post('/api/cash/adjustments').set(CSRF).send(adjustment).expect(201);
+    await manager.post('/api/cash/adjustments').set(CSRF).send(adjustment).expect(201);
+    await manager.post('/api/cash/adjustments').set(CSRF).send({...adjustment,id:'22222222-2222-4222-8222-222222222222'}).expect(409);
+    expect((await employee.get(url(today())).expect(200)).body).toMatchObject({expectedCashCents:117000,netAdjustmentsCents:-2000,review:{lastCount:{adjusted:true,differenceCents:-2000}},closing:{expectedCashCents:119000,countedCashCents:117000}});
+    expect((await ctx.pool.query('SELECT count(*)::int AS n FROM cash_adjustments')).rows[0].n).toBe(1);
+    // Work continues even after a count, as in the legacy policy; the closing snapshot stays immutable.
+    await employee.post('/api/cash/expenses').set(CSRF).send({branchId:cas,category:'parking',amountCents:500,method:'cash'}).expect(201);
+    expect((await employee.get(url(today())).expect(200)).body).toMatchObject({expectedCashCents:116500,closing:{expectedCashCents:119000,changedSince:true}});
+    expect((await employee.get(url(d(1))).expect(200)).body).toMatchObject({openingSource:'carried',openingCashCents:116500,expectedCashCents:116500});
+    await expect(ctx.pool.query('UPDATE cash_review_settings SET cadence=\'daily\'')).rejects.toThrow(/append-only/);
+    await expect(ctx.pool.query('DELETE FROM cash_adjustments')).rejects.toThrow(/append-only/);
+  });
+  it('RC17 continuity serialises initial opening versus closing and supports explicit delegated counting',async()=>{
+    const open={branchId:cas,date:today(),amountCents:20000,reason:'TEST first opening'};
+    const close={branchId:cas,date:today(),countedCashCents:20000,notes:'TEST counted'};
+    const results=await Promise.all([manager.post('/api/cash/open').set(CSRF).send(open),manager.post('/api/cash/close').set(CSRF).send(close)]);
+    expect(results[1]!.status).toBe(201);
+    expect([201,409]).toContain(results[0]!.status);
+    const day=(await employee.get(`/api/cash/day?branchId=${cas}`).expect(200)).body;
+    expect(day.closing.balanceKnown).toBe(results[0]!.status===201);
+    expect(day.closing.expectedCashCents).toBe(results[0]!.status===201?20000:0);
+    const e=(await ctx.pool.query("SELECT id FROM users WHERE email='e@example.test'")).rows[0].id;
+    await manager.put(`/api/users/${e}/grants`).set(CSRF).send({permissions:['cash.close']}).expect(204);
+    await employee.post('/api/cash/open').set(CSRF).send(open).expect(403);
+    await employee.put('/api/cash/review-settings').set(CSRF).send({branchId:cas,cadence:'manual'}).expect(403);
+    await employee.post('/api/cash/close').set(CSRF).send({...close,branchId:rak}).expect(403);
+    const yesterday=(await ctx.pool.query("SELECT ((now() AT TIME ZONE 'Africa/Casablanca')::date-1)::text AS d")).rows[0].d;
+    await employee.post('/api/cash/close').set(CSRF).send({...close,date:yesterday,countedCashCents:0}).expect(201);
+  });
+  it('RC17 opening float is independent of receipts, immutable and scoped', async () => {
+    const open = (amountCents:number, branchId=cas, date=today())=>({branchId,date,amountCents,reason:'Counted physical cash'});
+    const dayUrl = `/api/cash/day?branchId=${cas}`;
+    expect((await employee.get(dayUrl).expect(200)).body.openingCashCents).toBeNull();
+    await employee.post('/api/cash/open').set(CSRF).send(open(20000)).expect(403);
+    await manager.post('/api/cash/open').set(CSRF).send(open(-1)).expect(400);
+    await manager.post('/api/cash/open').set(CSRF).send(open(1.5)).expect(400);
+    await manager.post('/api/cash/open').set(CSRF).send(open(20000,cas,at(1).slice(0,10))).expect(400);
+    const attempts=await Promise.all([manager.post('/api/cash/open').set(CSRF).send(open(20000)),manager.post('/api/cash/open').set(CSRF).send(open(20000))]);
+    expect(attempts.map(r=>r.status).sort()).toEqual([201,409]);
+    await openContract([{kind:'rental',method:'cash',amountCents:90000},{kind:'deposit_in',method:'cheque',amountCents:200000,reference:'TEST'}]);
+    await employee.post('/api/cash/expenses').set(CSRF).send({branchId:cas,category:'washing',amountCents:30000,method:'cash'}).expect(201);
+    const day=(await employee.get(dayUrl).expect(200)).body;
+    expect(day).toMatchObject({openingCashCents:20000,netCashMovementCents:60000,expectedCashCents:80000,totals:{rental:{cash:90000},depositIn:{cheque:200000}}});
+    expect((await manager.get(`/api/cash/day?branchId=${rak}`).expect(200)).body.openingCashCents).toBeNull();
+    await manager.post('/api/cash/open').set(CSRF).send(open(0,rak)).expect(201);
+    expect((await manager.get(`/api/cash/day?branchId=${rak}`).expect(200)).body.openingCashCents).toBe(0);
+    await manager.post('/api/cash/close').set(CSRF).send({branchId:cas,date:today(),countedCashCents:79000}).expect(400);
+    await manager.post('/api/cash/close').set(CSRF).send({branchId:cas,date:today(),countedCashCents:79000,notes:'Missing 10 MAD'}).expect(201);
+    const closed=(await employee.get(dayUrl).expect(200)).body.closing;
+    expect(closed).toMatchObject({openingCashCents:20000,expectedCashCents:80000,countedCashCents:79000,differenceCents:-1000});
+    await manager.post('/api/cash/open').set(CSRF).send(open(20000)).expect(409);
+    await expect(ctx.pool.query('UPDATE cash_openings SET amount_cents=0 WHERE branch_id=$1',[cas])).rejects.toThrow(/append-only/);
+    expect(await auditRows(ctx.pool,'cash.open')).toHaveLength(2);
+  });
   it('expected cash = cash in − cash out; cheques and cards apart; closing once, with a reason for any difference', async () => {
     const k = await openContract([
       { kind: 'rental', method: 'cash', amountCents: 50000 },

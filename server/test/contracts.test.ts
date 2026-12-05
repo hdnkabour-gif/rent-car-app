@@ -63,6 +63,20 @@ afterAll(async () => {
 });
 
 describe('check-out', () => {
+  it('RC19 maintenance approval never bypasses checkout or inspection', async () => {
+    await manager.post(`/api/vehicles/${car}/transitions`).set(CSRF).send({to:'maintenance',expectedStatus:'available',reason:'TEST workshop'}).expect(200);
+    const input={customerId:client,vehicleId:car,start:at(5),end:at(8),maintenanceApproved:true,maintenanceReason:'TEST estimated end of work'};
+    const attempts=await Promise.all([manager.post('/api/reservations').set(CSRF).send(input),manager.post('/api/reservations').set(CSRF).send(input)]);
+    expect(attempts.map(r=>r.status).sort()).toEqual([201,409]);
+    const rid=attempts.find(r=>r.status===201)!.body.reservation.id;
+    expect((await checkout(employee,rid).expect(409)).body.error.code).toBe('vehicle_not_ready');
+    await manager.post(`/api/vehicles/${car}/transitions`).set(CSRF).send({to:'inspection_pending',expectedStatus:'maintenance',reason:'TEST repair completed'}).expect(200);
+    expect((await checkout(employee,rid).expect(409)).body.error.code).toBe('vehicle_not_ready');
+    await manager.post(`/api/vehicles/${car}/transitions`).set(CSRF).send({to:'available',expectedStatus:'inspection_pending',mileageKm:1000,fuelEighths:8,cleaned:true}).expect(200);
+    await checkout(employee,rid).expect(201);
+    await checkout(employee,rid).expect(409);
+    expect(await auditRows(ctx.pool,'contract.checkout')).toHaveLength(1);
+  });
   it('hands over the vehicle: contract with frozen copy, vehicle rented, reservation in progress, payments', async () => {
     const r = await reserve();
     const res = await checkout(employee, r.id, {

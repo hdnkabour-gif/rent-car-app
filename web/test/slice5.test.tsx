@@ -61,6 +61,33 @@ const calls = (m: ReturnType<typeof vi.fn>, method: string, url: string) =>
 afterEach(() => vi.unstubAllGlobals());
 
 describe('cash of the day', () => {
+  it('RC17 continuity shows carried balance and permits manager to change review cadence',async()=>{
+    const m=mockFetch(me(['cash.read','cash.close']),(url,init)=>{
+      if(url.startsWith('/api/cash/day'))return json(200,{...day,openingCashCents:80000,openingSource:'carried',balanceKnown:true,netCashMovementCents:40000,expectedCashCents:120000,review:{cadence:'daily',nextReviewDate:'2026-12-05',reviewDue:true,lastCount:null}});
+      if(url==='/api/cash/review-settings'&&init.method==='PUT')return json(200,{cadence:'weekly'});
+      return undefined;
+    });
+    const user=userEvent.setup();renderAt('/cash');
+    expect(await screen.findByText(/Solde reporté \(calculé\)/)).toBeTruthy();
+    expect(screen.getByText('Contrôle à effectuer — les opérations restent disponibles.')).toBeTruthy();
+    expect(screen.queryByRole('form',{name:'Fond de caisse'})).toBeNull();
+    await user.selectOptions(screen.getByLabelText('Fréquence du contrôle'),'weekly');
+    await user.click(screen.getByRole('button',{name:'Enregistrer la fréquence'}));
+    expect(JSON.parse(String(calls(m,'PUT','/api/cash/review-settings')[0]![1]!.body))).toEqual({branchId:B1,cadence:'weekly'});
+  });
+  it('RC17 manager records opening cash independently of daily movements', async () => {
+    const m=mockFetch(me(['cash.read','cash.close']),(url,init)=>{
+      if(url==='/api/cash/open'&&init.method==='POST')return json(201,{openingCashCents:20000});
+      if(url.startsWith('/api/cash/day'))return json(200,{...day,openingCashCents:null,netCashMovementCents:40000});
+      return undefined;
+    });
+    const user=userEvent.setup();renderAt('/cash');
+    const form=await screen.findByRole('form',{name:'Fond de caisse'});
+    await user.type(within(form).getByLabelText('Fond de caisse'),'200');
+    await user.type(within(form).getByLabelText(/^Explication/),'TEST opening');
+    await user.click(within(form).getByRole('button',{name:'Confirmer le fond de caisse'}));
+    expect(JSON.parse(String(calls(m,'POST','/api/cash/open')[0]![1]!.body))).toMatchObject({branchId:B1,amountCents:20000,reason:'TEST opening'});
+  });
   it('shows expected cash and the methods apart; the manager closes with a reason for a difference', async () => {
     const m = mockFetch(me(['cash.read', 'cash.close', 'expenses.record']), (url, init) => (url === '/api/cash/close' && init.method === 'POST' ? json(201, { expectedCashCents: 40000, differenceCents: -1000 }) : undefined));
     const user = userEvent.setup();
