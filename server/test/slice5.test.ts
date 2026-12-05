@@ -128,6 +128,27 @@ describe('expenses', () => {
 });
 
 describe('cash closing', () => {
+  it('BOUNDARY count shortage after ordinary expense keeps operations running but defers variance approval',async()=>{
+    const url='/api/cash/day?branchId='+cas;
+    await manager.post('/api/cash/open').set(CSRF).send({branchId:cas,date:today(),amountCents:20000,reason:'TEST opening'}).expect(201);
+    await manager.post('/api/cash/close').set(CSRF).send({branchId:cas,date:today(),countedCashCents:19000,notes:'TEST shortage'}).expect(201);
+    const counted=(await manager.get(url).expect(200)).body.review.lastCount;
+    expect(counted).toMatchObject({countedCashCents:19000,differenceCents:-1000,adjusted:false});
+    const expense=()=>employee.post('/api/cash/expenses').set(CSRF).set('Idempotency-Key',randomUUID()).send({branchId:cas,category:'parking',amountCents:5000,method:'cash'});
+    await expense().expect(201);
+    const adjust={id:randomUUID(),branchId:cas,kind:'variance',signedCents:-1000,reason:'TEST confirmed shortage',closingId:counted.id};
+    const rejected=await manager.post('/api/cash/adjustments').set(CSRF).send(adjust).expect(409);
+    expect(rejected.body.error.code).toBe('stale_variance');
+    const recount=await manager.post('/api/cash/close').set(CSRF).send({branchId:cas,date:today(),countedCashCents:14000,notes:'TEST recount'}).expect(409);
+    expect(recount.body.error.code).toBe('already_closed');
+    await expense().expect(201);
+    const after=(await manager.get(url).expect(200)).body;
+    expect(after).toMatchObject({expectedCashCents:10000,netAdjustmentsCents:0,closing:{countedCashCents:19000,changedSince:true}});
+    expect((await ctx.pool.query('SELECT count(*)::int n FROM cash_adjustments')).rows[0].n).toBe(0);
+    expect((await ctx.pool.query('SELECT count(*)::int n FROM expenses')).rows[0].n).toBe(2);
+    console.log('VARIANCE-BOUNDARY',JSON.stringify({adjustment:rejected.body.error.code,recount:recount.body.error.code,operationsContinue:true,expectedCashCents:after.expectedCashCents}));
+  });
+
   it('RC17 continuity carries only calculated cash across skipped days and keeps operations running',async()=>{
     const d=(offset:number)=>{const x=new Date(today()+'T12:00:00Z');x.setUTCDate(x.getUTCDate()+offset);return x.toISOString().slice(0,10);};
     const url=(date:string,branch=cas)=>`/api/cash/day?branchId=${branch}&date=${date}`;

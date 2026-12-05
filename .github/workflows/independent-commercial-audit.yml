@@ -39,4 +39,4 @@ jobs:
       - name: Typecheck
         run: npm run typecheck
       - name: New maintenance boundaries only
-        run: npm run test -w @fleetora/server -- test/slice5.test.ts -t 'BOUNDARY audit insert failure|BOUNDARY RC20'
+        run: npm run test -w @fleetora/server -- test/slice5.test.ts -t 'BOUNDARY count shortage'
