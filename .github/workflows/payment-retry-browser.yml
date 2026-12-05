@@ -1,0 +1,58 @@
+name: Isolated payment retry browser acceptance
+on:
+  push:
+    branches: ['astra/receipt-idempotency-20261205']
+    paths:
+      - '.github/workflows/payment-retry-browser.yml'
+      - 'commercial-uat/payment-retry-browser.mjs'
+      - 'web/src/pages/ContractDetailPage.tsx'
+      - 'web/src/i18n/fr.ts'
+      - 'web/src/i18n/ar.ts'
+permissions:
+  contents: read
+jobs:
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:18.7
+        env:
+          POSTGRES_USER: agent
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_DB: uat_fleetora_cash_browser
+        ports: ['55432:5432']
+        options: >-
+          --health-cmd "pg_isready -U agent -d uat_fleetora_cash_browser"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build --workspace @fleetora/server && npm run build --workspace @fleetora/web
+      - name: Prepare isolated browser tools
+        run: |
+          npm install --prefix "$RUNNER_TEMP/uat-browser" --no-package-lock playwright@1.62.1
+          "$RUNNER_TEMP/uat-browser/node_modules/.bin/playwright" install --with-deps chromium
+          mkdir -p "$RUNNER_TEMP/uat-artifacts" "$RUNNER_TEMP/runtime/uat-browser/files"
+      - name: Browser acceptance only; synthetic database; no scheduler
+        env:
+          UAT_DATABASE_URL: postgresql://agent@127.0.0.1:55432/uat_fleetora_cash_browser
+          UAT_FRESH_DATABASE: '1'
+        run: |
+          export NODE_PATH="$RUNNER_TEMP/uat-browser/node_modules"
+          export UAT_STORAGE_DIR="$RUNNER_TEMP/runtime/uat-browser/files"
+          export UAT_ARTIFACT_DIR="$RUNNER_TEMP/uat-artifacts"
+          export UAT_EVIDENCE_FILE="$UAT_ARTIFACT_DIR/browser.jsonl"
+          node commercial-uat/payment-retry-browser.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fleetora-payment-retry-ui
+          path: ${{ runner.temp }}/uat-artifacts/
+          retention-days: 7
