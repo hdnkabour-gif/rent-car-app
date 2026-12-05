@@ -357,7 +357,7 @@ it('AUDIT manager partial refund uses original receipt and repeats the same key 
   const user=userEvent.setup();renderAt(`/contracts/${KID}`);
   await user.click(await screen.findByRole('button',{name:'Rembourser une partie de la location'}));
   const form=await screen.findByRole('form',{name:'Rembourser une partie de la location'});
-  const amount=within(form).getByLabelText('Montant (MAD)');
+  const amount=within(form).getByLabelText(/^Montant \(MAD\)/);
   await user.clear(amount);await user.type(amount,'100');
   await user.type(within(form).getByLabelText('Motif (obligatoire)'),'TEST waiver');
   await user.click(within(form).getByRole('button',{name:'Enregistrer'}));
