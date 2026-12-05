@@ -5,6 +5,7 @@ on:
     paths:
       - '.github/workflows/commercial-ui.yml'
       - 'commercial-uat/browser.mjs'
+      - 'commercial-uat/browser-business.mjs'
 permissions:
   contents: read
 jobs:
@@ -46,7 +47,7 @@ jobs:
           export UAT_STORAGE_DIR="$RUNNER_TEMP/runtime/uat-browser/files"
           export UAT_ARTIFACT_DIR="$RUNNER_TEMP/uat-artifacts"
           export UAT_EVIDENCE_FILE="$UAT_ARTIFACT_DIR/browser.jsonl"
-          node commercial-uat/browser.mjs
+          node commercial-uat/browser-business.mjs
       - uses: actions/upload-artifact@v4
         if: always()
         with:
