@@ -299,7 +299,7 @@ describe('maintenance by km and date (BR-16)', () => {
   it('AUDIT unpaid maintenance replay and rollback of linked expense on rejected work',async()=>{
     const endpoint=`/api/maintenance/vehicles/${car}/records`,key=randomUUID();
     const body={item:'brakes',doneOn:today(),km:1000,costCents:10000};
-    const send=(k:string,b:unknown)=>manager.post(endpoint).set(CSRF).set('Idempotency-Key',k).send(b);
+    const send=(k:string,b:object)=>manager.post(endpoint).set(CSRF).set('Idempotency-Key',k).send(b);
     const first=(await send(key,body).expect(201)).body;
     expect((await send(key,body).expect(200)).body).toMatchObject({id:first.id,expenseId:null,replayed:true});
     const badKey=randomUUID();
