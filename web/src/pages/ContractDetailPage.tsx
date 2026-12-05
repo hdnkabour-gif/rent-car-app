@@ -354,15 +354,18 @@ export function ContractDetailPage() {
 }
 
 function PaymentList({ data, onChanged }: { data: ContractDetail; onChanged: () => void }) {
-  const { can } = useAuth();
+  const { can, me } = useAuth();
   const { t, lang, formatDateTime } = useI18n();
   const [reversing, setReversing] = useState<string | null>(null);
+  const [refunding, setRefunding] = useState<string | null>(null);
   const [reason, setReason] = useState('');
   const [error, setError] = useState<string | null>(null);
   if (!data.payments.length) return null;
   type Payment = ContractDetail['payments'][number];
   // Direction of the money for the business (same rule as the cash of the day): a reversal
   // cancels what it reverses, so cancelling a refund brings the money back (#37 review).
+  const refundable = (p: Payment) => Math.max(0, Math.min(-data.balances.restCents, p.amountCents - data.payments.filter(r => r.kind === 'rental_refund' && r.refundsId === p.id && !r.reversedBy).reduce((sum,r)=>sum+r.amountCents,0)));
+  const pendingRefund = (p: Payment) => { try { return !!sessionStorage.getItem(`fleetora:payment:${me?.user.id}:${data.contract.id}:rental_refund:${p.id}`); } catch { return false; } };
   const originalKind = (p: Payment) => (p.kind === 'reversal' ? data.payments.find((o) => o.id === p.reversesId)?.kind : undefined);
   const isOutgoing = (p: Payment) => {
     if (p.kind !== 'reversal') return p.kind === 'deposit_out' || p.kind === 'rental_refund';
@@ -408,9 +411,18 @@ function PaymentList({ data, onChanged }: { data: ContractDetail; onChanged: () 
               {formatMoney(p.amountCents, lang)}
             </strong>
             {can('payments.reverse') && p.kind !== 'reversal' && !p.reversedBy && reversing !== p.id && (
-              <button type="button" className="btn btn-small" onClick={() => setReversing(p.id)}>
+              <button type="button" className="btn btn-small" onClick={() => {setRefunding(null);setReversing(p.id);}}>
                 {t('k.reverse')}
               </button>
+            )}
+            {can('payments.refund') && p.kind === 'rental' && ((!p.reversedBy && refundable(p)>0) || pendingRefund(p)) && refunding !== p.id && (
+              <button type="button" className="btn btn-small" onClick={() => { setReversing(null); setRefunding(p.id); }}>{t('k.rentalRefund')}</button>
+            )}
+            {refunding === p.id && can('payments.refund') && (
+              <PaymentForm key={p.id} contractId={data.contract.id} refundReceiptId={p.id} kind="rental_refund"
+                confirmedOperations={data.payments.flatMap(p=>p.operationId?[p.operationId]:[])}
+                max={refundable(p)} defaultMethod={p.method==='transfer'?'transfer':'cash'}
+                onClose={()=>setRefunding(null)} onDone={()=>{setRefunding(null);onChanged();}} />
             )}
             {reversing === p.id && (
               <form className="transition-form" onSubmit={reverse}>
@@ -439,6 +451,7 @@ function PaymentList({ data, onChanged }: { data: ContractDetail; onChanged: () 
 function PaymentForm({
   contractId,
   confirmedOperations,
+  refundReceiptId,
   kind,
   max,
   defaultMethod,
@@ -447,6 +460,7 @@ function PaymentForm({
 }: {
   contractId: string;
   confirmedOperations: string[];
+  refundReceiptId?: string;
   kind: Exclude<PaymentKind, 'reversal'>;
   max: number | null;
   defaultMethod?: PaymentMethod;
@@ -456,14 +470,14 @@ function PaymentForm({
   const { t, lang } = useI18n();
   const { me } = useAuth();
   const [amount, setAmount] = useState(max !== null && max > 0 ? String(max / 100) : '');
-  const methods: PaymentMethod[] = kind === 'rental' ? ['cash', 'transfer'] : ['cash', 'cheque', 'card', 'transfer'];
+  const methods: PaymentMethod[] = (kind === 'rental' || kind === 'rental_refund') ? ['cash', 'transfer'] : ['cash', 'cheque', 'card', 'transfer'];
   // Giving back or keeping a deposit uses the same instrument as received (cheque stays cheque).
   const [method, setMethod] = useState<PaymentMethod>(defaultMethod ?? 'cash');
   const [reference, setReference] = useState('');
   const [reason, setReason] = useState('');
   // Persist only the operation UUID in this tab, never the payment details.
   // After a reload the ledger identifies a previously committed operation.
-  const storageKey = `fleetora:payment:${me?.user.id}:${contractId}:${kind}`;
+  const storageKey = `fleetora:payment:${me?.user.id}:${contractId}:${kind}${refundReceiptId?':'+refundReceiptId:''}`;
   const [pendingId, setPendingId] = useState<string | null>(() => {
     try {
       return sessionStorage.getItem(storageKey);
@@ -484,8 +498,8 @@ function PaymentForm({
   };
   const [error, setError] = useState<string | null>(null);
   const cents = parseMoney(amount);
-  const invalid = cents === null || Number.isNaN(cents) || cents <= 0 || (max !== null && cents > max) || (kind === 'deposit_kept' && !reason.trim());
-  const title = kind === 'rental' ? t('k.addPayment') : kind === 'deposit_in' ? t('k.addDeposit') : kind === 'deposit_out' ? t('k.refundDeposit') : t('k.keepDeposit');
+  const invalid = cents === null || Number.isNaN(cents) || cents <= 0 || (max !== null && cents > max) || (kind === 'deposit_kept' && !reason.trim()) || (kind === 'rental_refund' && reason.trim().length<3);
+  const title = kind === 'rental_refund' ? t('k.rentalRefund') : kind === 'rental' ? t('k.addPayment') : kind === 'deposit_in' ? t('k.addDeposit') : kind === 'deposit_out' ? t('k.refundDeposit') : t('k.keepDeposit');
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -508,7 +522,10 @@ function PaymentForm({
         return;
       }
       submittedPayload.current = canonical;
-      await api(`/contracts/${contractId}/payments`, { method: 'POST', operationId: id, body });
+      if (kind === 'rental_refund') {
+        if (!refundReceiptId) throw new Error('Refund receipt missing');
+        await api(`/contracts/${contractId}/payments/${refundReceiptId}/refund`, { method: 'POST', operationId: id, body: {method,amountCents:cents,reference:body.reference,reason:body.reason} });
+      } else await api(`/contracts/${contractId}/payments`, { method: 'POST', operationId: id, body });
       clearOperation();
       onDone();
     } catch (err) {
@@ -554,7 +571,7 @@ function PaymentForm({
           <input disabled={locked} value={reference} maxLength={80} onChange={(e) => setReference(e.target.value)} />
         </label>
         <label className="field">
-          <span>{kind === 'deposit_kept' ? t('k.reasonRequired') : t('k.reason')}</span>
+          <span>{(kind === 'deposit_kept' || kind === 'rental_refund') ? t('k.reasonRequired') : t('k.reason')}</span>
           <input disabled={locked} value={reason} maxLength={500} onChange={(e) => setReason(e.target.value)} />
         </label>
       </div>

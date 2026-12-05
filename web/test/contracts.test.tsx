@@ -340,3 +340,36 @@ describe('contract template', () => {
     expect(await screen.findByText('Cette page est réservée au gérant.')).toBeTruthy();
   });
 });
+
+it('AUDIT manager partial refund uses original receipt and repeats the same key after lost response',async()=>{
+  sessionStorage.clear();
+  const detailOver={...detail,balances:{...detail.balances,paidCents:90000,restCents:-30000},payments:[{...detail.payments[0],amountCents:90000}]};
+  const keys:string[]=[];
+  const endpoint=`/api/contracts/${KID}/payments/p1/refund`;
+  const m=mockFetch({...managerMe,permissions:[...managerMe.permissions,'payments.refund']},(url,init)=>{
+    if(url===`/api/contracts/${KID}`)return json(200,detailOver);
+    if(url===endpoint&&init.method==='POST'){
+      keys.push(new Headers(init.headers).get('Idempotency-Key')??'');
+      return keys.length===1?Promise.reject(new Error('lost response')):json(200,{replayed:true,paymentId:'refund1'});
+    }
+    return undefined;
+  });
+  const user=userEvent.setup();renderAt(`/contracts/${KID}`);
+  await user.click(await screen.findByRole('button',{name:'Rembourser une partie de la location'}));
+  const form=await screen.findByRole('form',{name:'Rembourser une partie de la location'});
+  const amount=within(form).getByLabelText(/^Montant \(MAD\)/);
+  await user.clear(amount);await user.type(amount,'100');
+  await user.type(within(form).getByLabelText('Motif (obligatoire)'),'TEST waiver');
+  await user.click(within(form).getByRole('button',{name:'Enregistrer'}));
+  expect(await screen.findByText(/Une opération précédente est en attente/)).toBeTruthy();
+  expect((amount as HTMLInputElement).disabled).toBe(true);
+  await user.click(within(form).getByRole('button',{name:'Enregistrer'}));
+  expect(keys).toHaveLength(2);expect(keys[0]).toMatch(/^[0-9a-f-]{36}$/);expect(keys[1]).toBe(keys[0]);
+  expect(JSON.parse(String(calls(m,'POST',endpoint)[0]![1]!.body))).toMatchObject({amountCents:10000,method:'cash',reason:'TEST waiver'});
+  sessionStorage.clear();
+});
+it('AUDIT employee cannot see partial refund action even with positive entitlement',async()=>{
+  mockFetch(employeeMe,url=>url===`/api/contracts/${KID}`?json(200,{...detail,balances:{...detail.balances,paidCents:90000,restCents:-30000},payments:[{...detail.payments[0],amountCents:90000}]}):undefined);
+  renderAt(`/contracts/${KID}`);await screen.findByText('Reste à payer');
+  expect(screen.queryByRole('button',{name:'Rembourser une partie de la location'})).toBeNull();
+});

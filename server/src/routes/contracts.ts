@@ -715,12 +715,23 @@ export function contractsRouter(db: Db, config: AppConfig, storage: FileStorage)
       z.object({ amountCents: money, method: z.enum(['cash', 'transfer']), reason: z.string().trim().min(3).max(500), reference: optText(80) }).strict(),
       req,
     );
+    const key = z.uuid().safeParse(req.get('Idempotency-Key'));
+    if (!key.success) throw new AppError(400, 'payment_operation_required', 'Reload the application before recording a refund');
+    const operationId = key.data.toLowerCase();
     const auth = res.locals.auth!;
     const out = await withTransaction(db, async (tx) => {
       const k = await loadContract(tx, auth, id, true);
       const orig = (await tx.query('SELECT * FROM payments WHERE id = $1 AND contract_id = $2', [paymentId, id])).rows[0];
       if (!orig) throw notFound('Payment not found');
       if (orig.kind !== 'rental') throw new AppError(409, 'not_a_rental_receipt', 'Money can only be given back from a rental receipt');
+      // Resolve a replay before checking remaining entitlement; a successfully
+      // committed full refund may have reduced the entitlement to zero.
+      const existing = (await tx.query('SELECT id,kind,method,amount_cents,reference,reason,refunds_id FROM payments WHERE contract_id=$1 AND operation_id=$2',[id,operationId])).rows[0];
+      if (existing) {
+        if (existing.kind !== 'rental_refund' || existing.refunds_id !== paymentId || existing.method !== body.method || Number(existing.amount_cents) !== body.amountCents || existing.reference !== body.reference || existing.reason !== body.reason)
+          throw new AppError(409,'payment_operation_conflict','This operation was already recorded with different details');
+        return { paymentId: existing.id, replayed: true, balances: await balances(tx,id,Number(k.total_cents)) };
+      }
       if ((await tx.query('SELECT 1 FROM payments WHERE reverses_id = $1', [paymentId])).rowCount) {
         throw new AppError(409, 'already_reversed', 'This receipt was cancelled');
       }
@@ -737,9 +748,9 @@ export function contractsRouter(db: Db, config: AppConfig, storage: FileStorage)
         throw new AppError(409, 'refund_exceeded', 'This is more than what can be given back', { maxCents, overpaidCents: bal.overpaidCents, receiptLeftCents: receiptLeft });
       }
       const { rows: [created] } = await tx.query<{ id: string }>(
-        `INSERT INTO payments (contract_id, branch_id, kind, method, amount_cents, reference, reason, refunds_id, created_by)
-         VALUES ($1, $2, 'rental_refund', $3, $4, $5, $6, $7, $8) RETURNING id`,
-        [id, k.branch_id, body.method, body.amountCents, body.reference, body.reason, paymentId, auth.user.id],
+        `INSERT INTO payments (contract_id, branch_id, kind, method, amount_cents, reference, reason, refunds_id, created_by, operation_id)
+         VALUES ($1, $2, 'rental_refund', $3, $4, $5, $6, $7, $8, $9) RETURNING id`,
+        [id, k.branch_id, body.method, body.amountCents, body.reference, body.reason, paymentId, auth.user.id, operationId],
       );
       await tx.query(`INSERT INTO contract_events (contract_id, event, details, reason, actor_user_id) VALUES ($1, 'payment', $2, $3, $4)`, [
         id,
@@ -749,11 +760,11 @@ export function contractsRouter(db: Db, config: AppConfig, storage: FileStorage)
       ]);
       await recordAudit(tx, {
         ...auditContext(req, res), action: 'payment.refund', targetType: 'contract', targetId: id,
-        metadata: { paymentId: created!.id, refunds: paymentId, amountCents: body.amountCents, method: body.method, reason: body.reason },
+        metadata: { paymentId: created!.id, operationId, refunds: paymentId, amountCents: body.amountCents, method: body.method, reason: body.reason },
       });
-      return balances(tx, id, Number(k.total_cents));
+      return { paymentId: created!.id, replayed: false, balances: await balances(tx, id, Number(k.total_cents)) };
     });
-    res.status(201).json({ balances: out });
+    res.status(out.replayed ? 200 : 201).json(out);
   });
 
   r.post('/:id/payments/:paymentId/reverse', requirePermission(db, 'payments.reverse'), async (req, res) => {

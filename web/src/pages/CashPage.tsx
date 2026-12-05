@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useRef, useState, type FormEvent } from 'react';
 import { Receipt } from 'lucide-react';
 import { api, ApiError, uploadFile } from '../api';
 import { useAuth } from '../auth';
@@ -195,7 +195,7 @@ function Cash({ branches }: { branches: Branch[] }) {
           <ClosingCard key={`${branchId}:${date}`} day={day.data} branchId={branchId} canClose={can('cash.close')} onDone={() => reloadAll(t('common.saved'))} />
         </>
       )}
-      {can('expenses.record') && <ExpenseForm branchId={branchId} date={date} onDone={() => reloadAll(t('exp.saved'))} />}
+      {can('expenses.record') && <ExpenseForm key={`${me?.user.id}:${branchId}:${date}`} branchId={branchId} date={date} onDone={() => reloadAll(t('exp.saved'))} />}
       {expenses.data && expenses.data.items.length > 0 && <ExpenseList items={expenses.data.items} onChanged={() => reloadAll(t('common.saved'))} />}
       {closings.data && closings.data.items.length > 0 && (
         <div className="card">
@@ -314,6 +314,7 @@ function ClosingCard({ day, branchId, canClose, onDone }: { day: Day; branchId: 
 
 function ExpenseForm({ branchId, date, onDone }: { branchId: string; date: string; onDone: () => void }) {
   const { t } = useI18n();
+  const { me } = useAuth();
   const vehicles = useApi<{ items: Vehicle[] }>(`/vehicles?branchId=${branchId}`);
   const [category, setCategory] = useState<(typeof CATEGORIES)[number]>('fuel');
   const [amount, setAmount] = useState('');
@@ -322,37 +323,61 @@ function ExpenseForm({ branchId, date, onDone }: { branchId: string; date: strin
   const [supplier, setSupplier] = useState('');
   const [reference, setReference] = useState('');
   const [file, setFile] = useState<File | null>(null);
+  const storageKey = `fleetora:expense:${me?.user.id}:${branchId}`;
+  const [pendingId,setPendingId] = useState<string|null>(()=>{try{return sessionStorage.getItem(storageKey);}catch{return null;}});
+  const pending=useRef(pendingId);
+  const submitted=useRef<Record<string,unknown>|null>(null);
+  const inFlight=useRef(false);
+  const [uncertain,setUncertain]=useState(pendingId!==null);
+  const recovery=useApi<{id:string;operationId:string}>(pendingId&&uncertain?`/cash/expenses/operations/${pendingId}?branchId=${branchId}`:null);
+  const recovered=!!pendingId&&recovery.data?.operationId===pendingId;
+  const clear=()=>{sessionStorage.removeItem(storageKey);pending.current=null;submitted.current=null;setPendingId(null);setUncertain(false);};
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const cents = parseMoney(amount);
   const submit = async (e: FormEvent) => {
     e.preventDefault();
+    if(inFlight.current||recovered||cents===null||!Number.isFinite(cents)||cents<=0)return;
+    inFlight.current=true;
     setBusy(true);
     setError(null);
+    const wasPending=pending.current!==null;
+    let sent=false;
     try {
-      const receipt = file ? await uploadFile<{ fileId: string }>('/cash/expenses/receipt', file) : null;
-      await api('/cash/expenses', {
-        method: 'POST',
-        body: { branchId, vehicleId: vehicleId || null, category, amountCents: cents, method, spentOn: date, supplier: supplier || null, reference: reference || null, receiptFileId: receipt?.fileId ?? null },
-      });
+      const id=pending.current??crypto.randomUUID();
+      sessionStorage.setItem(storageKey,id);
+      pending.current=id;setPendingId(id);
+      if(!submitted.current){
+        const receipt = file ? await uploadFile<{ fileId: string }>('/cash/expenses/receipt', file) : null;
+        submitted.current={branchId,vehicleId:vehicleId||null,category,amountCents:cents,method,spentOn:date,supplier:supplier.trim()||null,reference:reference.trim()||null,receiptFileId:receipt?.fileId??null};
+      }
+      sent=true;
+      await api('/cash/expenses',{method:'POST',operationId:id,body:submitted.current});
+      clear();
       setAmount('');
       setSupplier('');
       setReference('');
       setFile(null);
       onDone();
     } catch (err) {
-      setError(err instanceof ApiError && (err.status === 413 || err.status === 415) ? t(uploadErrorKey(err)) : t(errorKey(err)));
+      if(!wasPending && (!sent || (err instanceof ApiError && err.status>=400 && err.status<500 && err.code!=='payment_operation_conflict'))){try{clear();}catch{/* keep recovery key */}}
+      else if(pending.current){setUncertain(true);recovery.reload();}
+      setError(err instanceof ApiError && err.code==='payment_operation_conflict' ? t('k.paymentConflict') : err instanceof ApiError && (err.status === 413 || err.status === 415) ? t(uploadErrorKey(err)) : t(errorKey(err)));
     } finally {
+      inFlight.current=false;
       setBusy(false);
     }
   };
+  if(recovered)return <div className="card"><p role="status">{t('exp.recovered')}</p><button type="button" className="btn" onClick={()=>{clear();setAmount('');setSupplier('');setReference('');setFile(null);onDone();}}>{t('k.paymentAcknowledge')}</button></div>;
+  const locked=busy||(uncertain&&submitted.current!==null);
   return (
     <form className="card" onSubmit={(e) => void submit(e)} aria-label={t('exp.add')}>
       <h2>{t('exp.add')}</h2>
+      {uncertain&&<p role="status">{t('exp.pending')}</p>}
       <div className="grid">
         <label className="field">
           <span>{t('exp.category')}</span>
-          <select value={category} onChange={(e) => setCategory(e.target.value as (typeof CATEGORIES)[number])}>
+          <select disabled={locked} value={category} onChange={(e) => setCategory(e.target.value as (typeof CATEGORIES)[number])}>
             {CATEGORIES.map((c) => (
               <option key={c} value={c}>
                 {t(`exp.cat.${c}` as MessageKey)}
@@ -362,11 +387,11 @@ function ExpenseForm({ branchId, date, onDone }: { branchId: string; date: strin
         </label>
         <label className="field">
           <span>{t('exp.amount')}</span>
-          <input inputMode="decimal" dir="ltr" value={amount} onChange={(e) => setAmount(e.target.value)} />
+          <input disabled={locked} inputMode="decimal" dir="ltr" value={amount} onChange={(e) => setAmount(e.target.value)} />
         </label>
         <label className="field">
           <span>{t('exp.method')}</span>
-          <select value={method} onChange={(e) => setMethod(e.target.value as Method)}>
+          <select disabled={locked} value={method} onChange={(e) => setMethod(e.target.value as Method)}>
             {METHODS.map((x) => (
               <option key={x} value={x}>
                 {t(`k.method.${x}` as MessageKey)}
@@ -376,7 +401,7 @@ function ExpenseForm({ branchId, date, onDone }: { branchId: string; date: strin
         </label>
         <label className="field">
           <span>{t('exp.vehicle')}</span>
-          <select value={vehicleId} onChange={(e) => setVehicleId(e.target.value)}>
+          <select disabled={locked} value={vehicleId} onChange={(e) => setVehicleId(e.target.value)}>
             <option value="">—</option>
             {(vehicles.data?.items ?? []).map((v) => (
               <option key={v.id} value={v.id}>
@@ -387,15 +412,15 @@ function ExpenseForm({ branchId, date, onDone }: { branchId: string; date: strin
         </label>
         <label className="field">
           <span>{t('exp.supplier')}</span>
-          <input value={supplier} maxLength={120} onChange={(e) => setSupplier(e.target.value)} />
+          <input disabled={locked} value={supplier} maxLength={120} onChange={(e) => setSupplier(e.target.value)} />
         </label>
         <label className="field">
           <span>{t('exp.reference')}</span>
-          <input value={reference} maxLength={80} onChange={(e) => setReference(e.target.value)} />
+          <input disabled={locked} value={reference} maxLength={80} onChange={(e) => setReference(e.target.value)} />
         </label>
         <label className="field">
           <span>{t('exp.receipt')}</span>
-          <input type="file" accept="image/jpeg,image/png,image/webp,application/pdf" onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
+          <input disabled={locked} type="file" accept="image/jpeg,image/png,image/webp,application/pdf" onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
         </label>
       </div>
       {error && (

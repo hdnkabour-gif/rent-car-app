@@ -64,7 +64,7 @@ async function paymentsCsv(from = today(), to = from) {
 const sumBy = (rows: Array<Record<string, string> & { cents: number }>, heading: string) =>
   rows.filter((r) => r.Rubrique === heading).reduce((a, r) => a + r.cents, 0);
 const refund = (agent: TestAgent, contractId: string, paymentId: string, body: Record<string, unknown>) =>
-  agent.post(`/api/contracts/${contractId}/payments/${paymentId}/refund`).set(CSRF).send(body);
+  agent.post(`/api/contracts/${contractId}/payments/${paymentId}/refund`).set(CSRF).set('Idempotency-Key',randomUUID()).send(body);
 
 beforeAll(async () => {
   ctx = await setupTestApp();
@@ -325,3 +325,38 @@ describe('RC-03 reconciliation after a refund is reversed (Astra P2)', () => {
   });
 });
 
+
+it('AUDIT RC15 same partial refund retry must not pay twice while entitlement remains', async () => {
+  const { k, receipt } = await paidLateFee('TEST-RC15-REPLAY','cash',{rate:60000,fee:30000,deposit:0});
+  await manager.post(`/api/contracts/${k.id}/late-fee`).set(CSRF).send({decision:'waive',reason:'TEST waiver'}).expect(200);
+  const key=randomUUID();
+  const body={amountCents:10000,method:'cash',reason:'TEST partial refund'};
+  const send=()=>manager.post(`/api/contracts/${k.id}/payments/${receipt.id}/refund`).set(CSRF).set('Idempotency-Key',key).send(body);
+  const responses=await Promise.all([send(),send()]);
+  const ledger=(await ctx.pool.query("SELECT count(*)::int n,coalesce(sum(amount_cents),0)::int total FROM payments WHERE contract_id=$1 AND kind='rental_refund'",[k.id])).rows[0];
+  const balances=(await manager.get(`/api/contracts/${k.id}`).expect(200)).body.balances;
+  const audit=await auditRows(ctx.pool,'payment.refund');
+  console.log(JSON.stringify({id:'RC15-partial-refund-replay',statuses:responses.map(x=>x.status).sort(),ledger,paidCents:balances.paidCents,overpaidCents:balances.overpaidCents,auditCount:audit.length}));
+  expect(ledger).toEqual({n:1,total:10000});
+  expect(balances.paidCents).toBe(80000);
+  expect(audit).toHaveLength(1);
+});
+
+it('AUDIT refund key conflict, full retry, distinct equal operations and authorization',async()=>{
+  const {k,receipt}=await paidLateFee('TEST-RC15-KEY','cash',{rate:60000,fee:30000,deposit:0});
+  await manager.post(`/api/contracts/${k.id}/late-fee`).set(CSRF).send({decision:'waive',reason:'TEST waiver'}).expect(200);
+  const path=`/api/contracts/${k.id}/payments/${receipt.id}/refund`;
+  const body={amountCents:10000,method:'transfer',reason:'TEST partial refund'};
+  const send=(key:string,data=body,agent=manager)=>agent.post(path).set(CSRF).set('Idempotency-Key',key).send(data);
+  await manager.post(path).set(CSRF).send(body).expect(400);
+  const key=randomUUID(),first=(await send(key).expect(201)).body;
+  await send(key,{...body,amountCents:5000}).expect(409);
+  await send(key,body,employee).expect(403);
+  await send(randomUUID()).expect(201);
+  const lastKey=randomUUID(),last=(await send(lastKey).expect(201)).body;
+  expect((await send(lastKey).expect(200)).body).toMatchObject({paymentId:last.paymentId,replayed:true,balances:{paidCents:60000,overpaidCents:0}});
+  expect((await send(key).expect(200)).body.paymentId).toBe(first.paymentId);
+  await send(randomUUID()).expect(409);
+  expect((await ctx.pool.query("SELECT count(*)::int n,sum(amount_cents)::int total FROM payments WHERE contract_id=$1 AND kind='rental_refund'",[k.id])).rows[0]).toEqual({n:3,total:30000});
+  expect(await auditRows(ctx.pool,'payment.refund')).toHaveLength(3);
+});
