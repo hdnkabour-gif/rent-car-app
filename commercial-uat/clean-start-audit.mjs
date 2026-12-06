@@ -10,7 +10,8 @@ const reference = new Set([
   'vehicle_catalog_brands','vehicle_catalog_models','vehicle_catalog_generations','vehicle_catalog_engines',
   'vehicle_catalog_tire_sizes','vehicle_catalog_tire_fitments','vehicle_catalog_oil_fitments',
   'vehicle_catalog_market_priority','vehicle_catalog_status_reference','vehicle_catalog_oil_brands',
-  'vehicle_catalog_sources'
+  'vehicle_catalog_sources','vehicle_catalog_maintenance','vehicle_catalog_oil_products',
+  'vehicle_catalog_tire_brands','vehicle_catalog_tire_models'
 ]);
 const safeId = s => '"' + s.replaceAll('"','""') + '"';
 async function inspect(url, target) {
