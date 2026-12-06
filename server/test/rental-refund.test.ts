@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type TestAgent from 'supertest/lib/agent.js';
 import { auditRows, createUser, CSRF, loginAgent, resetDatabase, setupTestApp, type TestContext } from './helpers.js';
@@ -33,16 +34,16 @@ async function vehicle(plate: string, dailyRateCents = 10000) {
 }
 
 /** Rent 100.00 for one day, deposit 500.00 cash, returned 2 h late, fee 20.00 charged and paid in one receipt of 120.00. */
-async function paidLateFee(plate: string, method: 'cash' | 'transfer' = 'cash') {
-  const v = await vehicle(plate);
+async function paidLateFee(plate: string, method: 'cash' | 'transfer' = 'cash', options={rate:10000,fee:2000,deposit:50000}) {
+  const v = await vehicle(plate,options.rate);
   const r = (await employee.post('/api/reservations').set(CSRF).send({ customerId: client, vehicleId: v, start: at(0, 0), end: at(1, 0) }).expect(201)).body.reservation;
   const k = (await employee.post('/api/contracts/checkout').set(CSRF)
-    .send({ reservationId: r.id, kmOut: 1000, fuelOut: 8, washedOut: true, documentsOut: ['Carte grise'], payments: [{ kind: 'deposit_in', method: 'cash', amountCents: 50000 }] })
+    .send({ reservationId: r.id, kmOut: 1000, fuelOut: 8, washedOut: true, documentsOut: ['Carte grise'], payments: options.deposit ? [{ kind: 'deposit_in', method: 'cash', amountCents: options.deposit }] : [] })
     .expect(201)).body.contract;
   await ctx.pool.query(`UPDATE contracts SET out_at = now() - interval '2 days', planned_end_at = now() - interval '2 hours' WHERE id = $1`, [k.id]);
   await employee.post(`/api/contracts/${k.id}/checkin`).set(CSRF).send({ kmIn: 1100, fuelIn: 8 }).expect(200);
-  await manager.post(`/api/contracts/${k.id}/late-fee`).set(CSRF).send({ decision: 'charge', unit: 'hour', quantity: 1, unitCents: 2000 }).expect(200);
-  await manager.post(`/api/contracts/${k.id}/payments`).set(CSRF).send({ kind: 'rental', method, amountCents: k.totalCents + 2000 }).expect(201);
+  await manager.post(`/api/contracts/${k.id}/late-fee`).set(CSRF).send({ decision: 'charge', unit: 'hour', quantity: 1, unitCents: options.fee }).expect(200);
+  await manager.post(`/api/contracts/${k.id}/payments`).set(CSRF).set('Idempotency-Key', randomUUID()).send({ kind: 'rental', method, amountCents: k.totalCents + options.fee }).expect(201);
   const detail = (await manager.get(`/api/contracts/${k.id}`).expect(200)).body;
   const receipt = detail.payments.find((p: { kind: string }) => p.kind === 'rental');
   return { k, receipt };
@@ -63,7 +64,7 @@ async function paymentsCsv(from = today(), to = from) {
 const sumBy = (rows: Array<Record<string, string> & { cents: number }>, heading: string) =>
   rows.filter((r) => r.Rubrique === heading).reduce((a, r) => a + r.cents, 0);
 const refund = (agent: TestAgent, contractId: string, paymentId: string, body: Record<string, unknown>) =>
-  agent.post(`/api/contracts/${contractId}/payments/${paymentId}/refund`).set(CSRF).send(body);
+  agent.post(`/api/contracts/${contractId}/payments/${paymentId}/refund`).set(CSRF).set('Idempotency-Key',randomUUID()).send(body);
 
 beforeAll(async () => {
   ctx = await setupTestApp();
@@ -86,6 +87,28 @@ afterAll(async () => {
 });
 
 describe('RC-03 partial rental refund after a paid late fee is waived', () => {
+  it('RC17 continuity exact 200 opening + 900 rental - 300 actual refund = 800 cash and 600 income',async()=>{
+    await manager.post('/api/cash/open').set(CSRF).send({branchId:cas,date:today(),amountCents:20000,reason:'TEST counted opening'}).expect(201);
+    const {k,receipt}=await paidLateFee('TEST-EXACT-17','cash',{rate:60000,fee:30000,deposit:0});
+    await manager.post(`/api/contracts/${k.id}/late-fee`).set(CSRF).send({decision:'waive',reason:'TEST'}).expect(200);
+    await refund(manager,k.id,receipt.id,{amountCents:30000,method:'cash',reason:'TEST refund'}).expect(201);
+    expect((await manager.get(`/api/cash/day?branchId=${cas}`).expect(200)).body).toMatchObject({openingCashCents:20000,netCashMovementCents:60000,expectedCashCents:80000,totals:{rental:{cash:60000},depositIn:{cash:0}}});
+    const report=(await manager.get(`/api/reports/summary?from=${today()}&to=${today()}`).expect(200)).body;
+    expect(report.income).toMatchObject({rentalCents:60000,totalCents:60000});
+    expect(sumBy(await paymentsCsv(),'Location')).toBe(60000);
+    await manager.post('/api/cash/close').set(CSRF).send({branchId:cas,date:today(),countedCashCents:80000}).expect(201);
+  });
+  it('RC17 opening cash stays outside rental refunds, deposit and accountant exports', async () => {
+    await manager.post('/api/cash/open').set(CSRF).send({branchId:cas,date:today(),amountCents:20000,reason:'TEST physical opening'}).expect(201);
+    const {k,receipt}=await paidLateFee('TEST-OPEN-FLOAT');
+    await manager.post(`/api/contracts/${k.id}/late-fee`).set(CSRF).send({decision:'waive',reason:'TEST'}).expect(200);
+    await refund(manager,k.id,receipt.id,{amountCents:2000,method:'cash',reason:'TEST refund'}).expect(201);
+    const day=(await manager.get(`/api/cash/day?branchId=${cas}`).expect(200)).body;
+    expect(day).toMatchObject({openingCashCents:20000,netCashMovementCents:60000,expectedCashCents:80000,totals:{rental:{cash:10000},depositIn:{cash:50000}}});
+    const report=(await manager.get(`/api/reports/summary?from=${today()}&to=${today()}`).expect(200)).body;
+    expect(report.income).toMatchObject({rentalCents:10000,totalCents:10000});
+    expect(sumBy(await paymentsCsv(),'Location')).toBe(10000);
+  });
   it('refunds exactly the overpaid 20.00 as one entry linked to the receipt; deposit untouched; audited', async () => {
     const { k, receipt } = await paidLateFee('TEST-01-A');
     await manager.post(`/api/contracts/${k.id}/late-fee`).set(CSRF).send({ decision: 'waive', reason: 'TEST geste commercial' }).expect(200);
@@ -257,7 +280,7 @@ describe('RC-03 reconciliation after a refund is reversed (Astra P2)', () => {
       const { k, receipt } = await paidLateFee(`TEST-1${method === 'cash' ? 1 : 2}-A`, method);
       await manager.post(`/api/contracts/${k.id}/late-fee`).set(CSRF).send({ decision: 'waive', reason: 'TEST' }).expect(200);
       await refund(manager, k.id, receipt.id, { amountCents: 2000, method, reason: 'Pénalité annulée' }).expect(201);
-      await manager.post(`/api/contracts/${k.id}/payments`).set(CSRF).send({ kind: 'deposit_out', method: 'cash', amountCents: 50000 }).expect(201);
+      await manager.post(`/api/contracts/${k.id}/payments`).set(CSRF).set('Idempotency-Key', randomUUID()).send({ kind: 'deposit_out', method: 'cash', amountCents: 50000 }).expect(201);
       let v = await reconcile(k.id, today(), today());
       expect(v.balances).toMatchObject({ paidCents: 10000, overpaidCents: 0, depositHeldCents: 0 });
       expect(sumBy(v.rows, 'Location')).toBe(v.balances.paidCents);
@@ -302,3 +325,38 @@ describe('RC-03 reconciliation after a refund is reversed (Astra P2)', () => {
   });
 });
 
+
+it('AUDIT RC15 same partial refund retry must not pay twice while entitlement remains', async () => {
+  const { k, receipt } = await paidLateFee('TEST-RC15-REPLAY','cash',{rate:60000,fee:30000,deposit:0});
+  await manager.post(`/api/contracts/${k.id}/late-fee`).set(CSRF).send({decision:'waive',reason:'TEST waiver'}).expect(200);
+  const key=randomUUID();
+  const body={amountCents:10000,method:'cash',reason:'TEST partial refund'};
+  const send=()=>manager.post(`/api/contracts/${k.id}/payments/${receipt.id}/refund`).set(CSRF).set('Idempotency-Key',key).send(body);
+  const responses=await Promise.all([send(),send()]);
+  const ledger=(await ctx.pool.query("SELECT count(*)::int n,coalesce(sum(amount_cents),0)::int total FROM payments WHERE contract_id=$1 AND kind='rental_refund'",[k.id])).rows[0];
+  const balances=(await manager.get(`/api/contracts/${k.id}`).expect(200)).body.balances;
+  const audit=await auditRows(ctx.pool,'payment.refund');
+  console.warn(JSON.stringify({id:'RC15-partial-refund-replay',statuses:responses.map(x=>x.status).sort(),ledger,paidCents:balances.paidCents,overpaidCents:balances.overpaidCents,auditCount:audit.length}));
+  expect(ledger).toEqual({n:1,total:10000});
+  expect(balances.paidCents).toBe(80000);
+  expect(audit).toHaveLength(1);
+});
+
+it('AUDIT refund key conflict, full retry, distinct equal operations and authorization',async()=>{
+  const {k,receipt}=await paidLateFee('TEST-RC15-KEY','cash',{rate:60000,fee:30000,deposit:0});
+  await manager.post(`/api/contracts/${k.id}/late-fee`).set(CSRF).send({decision:'waive',reason:'TEST waiver'}).expect(200);
+  const path=`/api/contracts/${k.id}/payments/${receipt.id}/refund`;
+  const body={amountCents:10000,method:'transfer',reason:'TEST partial refund'};
+  const send=(key:string,data=body,agent=manager)=>agent.post(path).set(CSRF).set('Idempotency-Key',key).send(data);
+  await manager.post(path).set(CSRF).send(body).expect(400);
+  const key=randomUUID(),first=(await send(key).expect(201)).body;
+  await send(key,{...body,amountCents:5000}).expect(409);
+  await send(key,body,employee).expect(403);
+  await send(randomUUID()).expect(201);
+  const lastKey=randomUUID(),last=(await send(lastKey).expect(201)).body;
+  expect((await send(lastKey).expect(200)).body).toMatchObject({paymentId:last.paymentId,replayed:true,balances:{paidCents:60000,overpaidCents:0}});
+  expect((await send(key).expect(200)).body.paymentId).toBe(first.paymentId);
+  await send(randomUUID()).expect(409);
+  expect((await ctx.pool.query("SELECT count(*)::int n,sum(amount_cents)::int total FROM payments WHERE contract_id=$1 AND kind='rental_refund'",[k.id])).rows[0]).toEqual({n:3,total:30000});
+  expect(await auditRows(ctx.pool,'payment.refund')).toHaveLength(3);
+});

@@ -42,16 +42,21 @@ async function withRunDb(fn: (pool: pg.Pool) => Promise<void>) {
   }
 }
 
-/** Row count + content hash of every table, ignoring columns added by 0011. */
-async function fingerprint(pool: pg.Pool, tables: string[]) {
+/** Freeze the exact historical columns before applying any new migrations. */
+async function historicalColumns(pool: pg.Pool, tables: string[]) {
   const out: Record<string, string> = {};
   for (const t of tables) {
     const { rows } = await pool.query(
       `SELECT string_agg(quote_ident(column_name), ',' ORDER BY ordinal_position) AS c FROM information_schema.columns
-        WHERE table_schema = 'public' AND table_name = $1 AND column_name NOT LIKE 'catalog\\_%'`,
-      [t],
-    );
-    const h = await pool.query(`SELECT count(*)::int AS n, md5(coalesce(string_agg(x::text, '|' ORDER BY x::text), '')) AS h FROM (SELECT ${rows[0].c} FROM public."${t}") x`);
+        WHERE table_schema = 'public' AND table_name = $1`, [t]);
+    out[t] = rows[0].c;
+  }
+  return out;
+}
+async function fingerprint(pool: pg.Pool, tables: string[], cols: Record<string, string>) {
+  const out: Record<string, string> = {};
+  for (const t of tables) {
+    const h = await pool.query(`SELECT count(*)::int AS n, md5(coalesce(string_agg(x::text, '|' ORDER BY x::text), '')) AS h FROM (SELECT ${cols[t]} FROM public."${t}") x`);
     out[t] = `${h.rows[0].n}:${h.rows[0].h}`;
   }
   return out;
@@ -70,7 +75,7 @@ describe('migration safety', () => {
 
   it('every migration in the repository loads (no own transaction, unique versions)', async () => {
     const files = await loadMigrations();
-    expect(files.map((f) => f.version)).toEqual(['0001', '0002', '0003', '0004', '0005', '0006', '0007', '0008', '0009', '0010', '0011', '0012', '0013', '0014', '0015', '0016', '0017', '0018', '0019', '0020']);
+    expect(files.map((f) => f.version)).toEqual(['0001', '0002', '0003', '0004', '0005', '0006', '0007', '0008', '0009', '0010', '0011', '0012', '0013', '0014', '0015', '0016', '0017', '0018', '0019', '0020', '0021', '0022', '0023', '0024', '0025', '0026', '0027']);
   });
 
   it('RC-04: upgrading from 0017 preserves existing receipt expenses without authorizing unrelated scans', async () => {
@@ -99,7 +104,7 @@ describe('migration safety', () => {
           "INSERT INTO expenses (branch_id, category, amount_cents, method, spent_on, receipt_file_id, created_by) VALUES ($1, 'office', 1234, 'cash', CURRENT_DATE, $2, $3) RETURNING id",
           [branch, receipt, user],
         )).rows[0].id;
-        expect(await migrate(pool)).toEqual(['0018_expense_receipt_upload_claims', '0019_road_infractions', '0020_rental_refunds']);
+        expect(await migrate(pool)).toEqual(['0018_expense_receipt_upload_claims', '0019_road_infractions', '0020_rental_refunds', '0021_cash_openings', '0022_cash_continuity', '0023_payment_operations', '0024_expense_operations', '0025_maintenance_operations', '0026_cash_ledger_lock', '0027_cash_recounts']);
         const claims = await pool.query('SELECT file_id, uploaded_by FROM expense_receipt_upload_claims');
         expect(claims.rows).toEqual([{ file_id: receipt, uploaded_by: user }]);
         expect(claims.rows.some((x) => x.file_id === unrelatedScan)).toBe(false);
@@ -111,7 +116,7 @@ describe('migration safety', () => {
       await rm(oldDir, { recursive: true, force: true });
     }
   });
-  it('upgrading a 0010 database that holds business data to 0011 changes no existing row; running again applies nothing', async () => {
+  it('upgrading a 0010 database that holds business data to the current schema changes no existing row; running again applies nothing', async () => {
     await withRunDb(async (pool) => {
       expect(await migrate(pool, upTo0010)).toHaveLength(10);
       const u = (await pool.query(`INSERT INTO users (email, full_name, role_code, password_hash) VALUES ('m@example.test', 'Gérant Démo', 'manager', 'x') RETURNING id`)).rows[0].id;
@@ -126,10 +131,11 @@ describe('migration safety', () => {
       // migrations (e.g. infractions.read/manage) are intentional reference additions.
       const tables = (await pool.query(`SELECT relname FROM pg_class WHERE relnamespace = 'public'::regnamespace
           AND relkind = 'r' AND relname NOT IN ('schema_migrations', 'permissions', 'role_permissions') ORDER BY 1`)).rows.map((r) => r.relname as string);
-      const before = await fingerprint(pool, tables);
+      const cols = await historicalColumns(pool, tables);
+      const before = await fingerprint(pool, tables, cols);
 
-      expect(await migrate(pool)).toEqual(['0011_vehicle_reference_catalog', '0012_customer_intake', '0013_customer_merge_links', '0014_intake_visual_fingerprint', '0015_intake_document_reviews', '0016_document_review_separation', '0017_offsite_backups_drills', '0018_expense_receipt_upload_claims', '0019_road_infractions', '0020_rental_refunds']);
-      expect(await fingerprint(pool, tables)).toEqual(before);
+      expect(await migrate(pool)).toEqual(['0011_vehicle_reference_catalog', '0012_customer_intake', '0013_customer_merge_links', '0014_intake_visual_fingerprint', '0015_intake_document_reviews', '0016_document_review_separation', '0017_offsite_backups_drills', '0018_expense_receipt_upload_claims', '0019_road_infractions', '0020_rental_refunds', '0021_cash_openings', '0022_cash_continuity', '0023_payment_operations', '0024_expense_operations', '0025_maintenance_operations', '0026_cash_ledger_lock', '0027_cash_recounts']);
+      expect(await fingerprint(pool, tables, cols)).toEqual(before);
       expect((await pool.query(`SELECT catalog_model_id, catalog_generation_id, catalog_engine_id FROM vehicles`)).rows).toEqual([
         { catalog_model_id: null, catalog_generation_id: null, catalog_engine_id: null },
       ]);
@@ -148,7 +154,7 @@ describe('migration safety', () => {
       expect(left.rows[0].n).toBe(0);
       expect((await pool.query(`SELECT count(*)::int AS n FROM information_schema.columns WHERE table_name = 'vehicles' AND column_name LIKE 'catalog\\_%'`)).rows[0].n).toBe(0);
       await pool.query(`DROP TRIGGER fail_0011 ON schema_migrations`);
-      expect(await migrate(pool)).toEqual(['0011_vehicle_reference_catalog', '0012_customer_intake', '0013_customer_merge_links', '0014_intake_visual_fingerprint', '0015_intake_document_reviews', '0016_document_review_separation', '0017_offsite_backups_drills', '0018_expense_receipt_upload_claims', '0019_road_infractions', '0020_rental_refunds']);
+      expect(await migrate(pool)).toEqual(['0011_vehicle_reference_catalog', '0012_customer_intake', '0013_customer_merge_links', '0014_intake_visual_fingerprint', '0015_intake_document_reviews', '0016_document_review_separation', '0017_offsite_backups_drills', '0018_expense_receipt_upload_claims', '0019_road_infractions', '0020_rental_refunds', '0021_cash_openings', '0022_cash_continuity', '0023_payment_operations', '0024_expense_operations', '0025_maintenance_operations', '0026_cash_ledger_lock', '0027_cash_recounts']);
     });
   });
 
@@ -185,7 +191,7 @@ describe('migration safety', () => {
     });
   });
 
-  it('RC-03: upgrading a POPULATED 0019 database to 0020 keeps every row, balance, closed day, file and permission', async () => {
+  it('RC-03: upgrading a POPULATED 0019 database to the current schema keeps every row, balance, closed day, file and permission', async () => {
     await withRunDb(async (pool) => {
       expect(await migrate(pool, upTo0019)).toHaveLength(19);
       // Synthetic books: two closed rental contracts, a deposit returned and one kept, a transfer
@@ -226,7 +232,17 @@ describe('migration safety', () => {
       await pay(k2, 'deposit_in', 'cash', 50000);
       await pay(k2, 'deposit_kept', 'cash', 15000, { reason: 'TEST rayure' });
       await pay(k2, 'deposit_out', 'cash', 35000);
-      const totals = await dayTotals(pool, b, day);
+      // Historical fixture arithmetic is independent of the current cash reader,
+      // which requires tables that deliberately do not exist in schema 0019.
+      const zero = { cash: 0, cheque: 0, card: 0, transfer: 0 };
+      const totals = { expectedCashCents: 35000, totals: {
+        rental: { ...zero, cash: 20000, transfer: 20000 },
+        depositIn: { ...zero, cash: 100000 },
+        depositOut: { ...zero, cash: 85000 },
+        depositKept: { ...zero, cash: 15000 },
+        expenses: zero,
+      } };
+      expect((await pool.query('SELECT count(*)::int AS n FROM payments')).rows[0].n).toBe(9);
       await pool.query(`INSERT INTO cash_closings (branch_id, business_date, expected_cash_cents, counted_cash_cents, difference_cents, totals, closed_by)
                         VALUES ($1, $2, $3, $3, 0, $4, $5)`, [b, day, totals.expectedCashCents, JSON.stringify(totals.totals), m]);
 
@@ -250,13 +266,15 @@ describe('migration safety', () => {
           LEFT JOIN role_permissions r ON r.permission_code = p.code ORDER BY 2, 1`)).rows;
       const before = await snap();
       const permsBefore = await perms();
-      const dayBefore = await dayTotals(pool, b, day);
+      const dayBefore = totals;
       expect(dayBefore.expectedCashCents).toBe(20000 + 50000 - 50000 + 50000 - 35000); // the kept 150.00 stays in the drawer
 
-      expect(await migrate(pool)).toEqual(['0020_rental_refunds']);
+      expect(await migrate(pool)).toEqual(['0020_rental_refunds', '0021_cash_openings', '0022_cash_continuity', '0023_payment_operations', '0024_expense_operations', '0025_maintenance_operations', '0026_cash_ledger_lock', '0027_cash_recounts']);
 
       expect(await snap()).toEqual(before);                                           // no existing row changed (files, grants, closings…)
-      expect(await dayTotals(pool, b, day)).toEqual(dayBefore);                       // the closed day reads the same
+      const dayAfter = await dayTotals(pool, b, day);
+      expect(dayAfter).toMatchObject({ ...dayBefore, openingCashCents: null, balanceKnown: false, netCashMovementCents: 35000, netAdjustmentsCents: 0 });
+      expect(dayAfter.movements).toHaveLength(9);
       const closing = (await pool.query(`SELECT expected_cash_cents FROM cash_closings`)).rows[0];
       expect(Number(closing.expected_cash_cents)).toBe(dayBefore.expectedCashCents);
       const added = (await perms()).filter((p) => !permsBefore.some((o) => o.code === p.code && o.role_code === p.role_code));

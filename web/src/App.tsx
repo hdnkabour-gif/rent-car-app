@@ -68,6 +68,8 @@ function AppRoutes() {
   const brand = useBranding();
   const { t } = useI18n();
   const location = useLocation();
+  // Direct document previews must never be covered by the authenticated intro.
+  const contractPrint = /^\/contracts\/[^/]+\/print\/?$/.test(location.pathname);
   const [phase, setPhase] = useState<'icon' | 'logo' | 'finish' | 'loading'>('icon');
   const [introProgress, setIntroProgress] = useState(0);
   const [introComplete, setIntroComplete] = useState(false);
@@ -140,7 +142,7 @@ function AppRoutes() {
 
   return (
     <>
-      {!bootComplete && <BrandSplash phase={phase} progress={assetsComplete && agendaReady ? 100 : introProgress} onAssetReady={onLogoReady} />}
+      {!bootComplete && !contractPrint && <BrandSplash phase={phase} progress={assetsComplete && agendaReady ? 100 : introProgress} onAssetReady={onLogoReady} />}
       <Routes>
       {/* Printable contract: no app shell around it. */}
       <Route

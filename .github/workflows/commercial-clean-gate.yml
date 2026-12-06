@@ -1,0 +1,52 @@
+name: Fleetora read-only pre-onboarding clean gate
+on:
+  push:
+    branches: ['astra/commercial-clean-gate-20261206']
+permissions:
+  contents: read
+jobs:
+  clean:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:18.7
+        env:
+          POSTGRES_USER: fleetora_ci
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_DB: fleetora_ci_dev
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U fleetora_ci -d fleetora_ci_dev"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      DATABASE_URL: postgres://fleetora_ci@localhost:5432/fleetora_ci_dev
+      FLEETORA_CLEAN_TARGET: fleetora_ci_dev
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build -w server
+      - run: npm run migrate
+      - name: Capture the reviewed fresh reference baseline
+        run: node commercial-uat/clean-start-audit.mjs --capture-ci-baseline "$RUNNER_TEMP/clean-baseline.json"
+      - name: Verify exact baseline; reject synthetic account contamination
+        run: |
+          node commercial-uat/clean-start-audit.mjs --compare-baseline "$RUNNER_TEMP/clean-baseline.json"
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c "INSERT INTO users(email,full_name,role_code,password_hash) VALUES('test-only@example.test','TEST only','manager','synthetic-invalid-hash')"
+          if node commercial-uat/clean-start-audit.mjs --compare-baseline "$RUNNER_TEMP/clean-baseline.json"; then
+            echo "Clean gate incorrectly accepted contamination"; exit 1
+          fi
+          test "$(psql "$DATABASE_URL" -Atc 'SELECT count(*) FROM users')" = 1
+          echo "Contamination refused and preserved"
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: fleetora-clean-baseline
+          path: ${{ runner.temp }}/clean-baseline.json
+          retention-days: 30

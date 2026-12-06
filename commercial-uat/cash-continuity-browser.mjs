@@ -1,0 +1,77 @@
+import assert from 'node:assert/strict';
+import {appendFileSync} from 'node:fs';
+import {randomUUID} from 'node:crypto';
+import {createRequire} from 'node:module';
+import pg from 'pg';
+import request from 'supertest';
+import {pino} from 'pino';
+import {createApp} from '../server/dist/src/app.js';
+import {loadConfig} from '../server/dist/src/config.js';
+import {migrate} from '../server/dist/src/db/migrate.js';
+import {hashPassword} from '../server/dist/src/auth/password.js';
+const require=createRequire(import.meta.url),{chromium}=require('playwright');
+const url=process.env.UAT_DATABASE_URL;assert.equal(url,'postgresql://agent@127.0.0.1:55432/uat_fleetora_cash_browser');
+const config=loadConfig({NODE_ENV:'test',DATABASE_URL:url,APP_ORIGINS:'http://127.0.0.1:3310',STORAGE_DIR:process.env.UAT_STORAGE_DIR,LOG_LEVEL:'silent',WEB_DIST_DIR:'web/dist'});
+const pool=new pg.Pool({connectionString:url});let server,browser;
+const dir=process.env.UAT_ARTIFACT_DIR, evidence=process.env.UAT_EVIDENCE_FILE;
+const record=r=>{const row={...r,at:new Date().toISOString()};appendFileSync(evidence,JSON.stringify(row)+'\n');console.log(JSON.stringify(row));};
+const csrf={'X-Requested-With':'fleetora'},origin='http://127.0.0.1:3310';
+try {
+ await migrate(pool);
+ const create=async(role)=>{const email=role+'@cash-browser.example.test',password=randomUUID()+'Aa9!';const row=(await pool.query('INSERT INTO users(email,full_name,role_code,password_hash) VALUES($1,$2,$3,$4) RETURNING id',[email,'TEST '+role,role,await hashPassword(password,{log2N:12})])).rows[0];return {id:row.id,email,password};};
+ const manager=await create('manager'),employee=await create('employee');
+ const app=createApp({config,db:pool,logger:pino({level:'silent'})});
+ const api=request.agent(app);await api.post('/api/auth/login').set(csrf).send({email:manager.email,password:manager.password}).expect(200);
+ const branch=(await api.post('/api/branches').set(csrf).send({code:'CA',name:'TEST Cash',city:'Casablanca'}).expect(201)).body.id;
+ server=app.listen(3310,'127.0.0.1');await new Promise(resolve=>server.on('listening',resolve));
+ browser=await chromium.launch({headless:true});
+ const errors=[];
+ const login=async(user,width)=>{const p=await browser.newPage({viewport:{width,height:900}});p.on('pageerror',e=>errors.push(e.message));await p.route('**/*',route=>new URL(route.request().url()).hostname==='127.0.0.1'?route.continue():route.abort());await p.goto(origin+'/login');await p.locator('input[name=email]').fill(user.email);await p.locator('input[name=password]').fill(user.password);await p.locator('button[type=submit]').click();await p.locator('input[name=password]').waitFor({state:'detached'});await p.locator('main').waitFor();return p;};
+ const submit=async(p,button,path,method,status)=>{const [response]=await Promise.all([p.waitForResponse(r=>new URL(r.url()).pathname===path&&r.request().method()===method),button.click()]);assert.equal(response.status(),status,await response.text());};
+ const get=async(b)=>(await api.get('/api/cash/day?branchId='+b).expect(200)).body;
+ const page=await login(manager,1440);
+ page.on('response',async r=>{if(!r.url().includes('/api/cash/day'))return;try{const v=await r.json();console.log(JSON.stringify({diagnostic:'day-response',http:r.status(),date:v.date,opening:v.openingCashCents,known:v.balanceKnown,expected:v.expectedCashCents}));}catch(e){console.log(JSON.stringify({diagnostic:'day-response-unreadable',http:r.status(),error:String(e.message).slice(0,150)}));}});
+ page.on('pageerror',e=>console.log(JSON.stringify({diagnostic:'pageerror',error:String(e.message).slice(0,250)})));
+ await page.goto(origin+'/cash');
+ const opening=page.getByRole('form',{name:'Fond de caisse'});await opening.waitFor();await opening.getByLabel('Fond de caisse',{exact:true}).fill('200');await opening.getByLabel(/^Explication/).fill('TEST counted opening');
+ await submit(page,opening.getByRole('button',{name:'Confirmer le fond de caisse'}),'/api/cash/open','POST',201);
+ const savedOpening=await get(branch);console.log(JSON.stringify({diagnostic:'opening-db',expected:savedOpening.expectedCashCents,opening:savedOpening.openingCashCents,date:savedOpening.date,known:savedOpening.balanceKnown}));assert.equal(savedOpening.expectedCashCents,20000);
+ try{await opening.waitFor({state:'detached',timeout:10000});}catch(e){console.log(JSON.stringify({diagnostic:'opening-ui',url:page.url(),main:(await page.locator('main').innerText()).slice(0,1300),errors}));await page.screenshot({path:dir+'/opening-failed.png',fullPage:true});throw e;}
+ for(const cadence of ['weekly','monthly','manual']){
+   const select=page.getByLabel('Fréquence du contrôle');await select.selectOption(cadence);
+   await submit(page,page.getByRole('button',{name:'Enregistrer la fréquence'}),'/api/cash/review-settings','PUT',200);
+   await page.waitForFunction(c=>document.querySelector('select')&&Array.from(document.querySelectorAll('select')).some(s=>s.value===c),cadence);
+   assert.equal((await get(branch)).review.cadence,cadence);
+   await page.getByRole('button',{name:'Enregistrer la fréquence'}).waitFor();
+ }
+ const adjust=page.getByRole('form',{name:'Mouvements hors recettes'});
+ await adjust.getByLabel('Montant (MAD)').fill('100');await adjust.getByLabel(/^Explication/).fill('TEST cash contribution');
+ await submit(page,adjust.getByRole('button',{name:'Confirmer le mouvement'}),'/api/cash/adjustments','POST',201);
+ assert.equal((await get(branch)).expectedCashCents,30000);
+ await adjust.getByLabel('Type de mouvement').selectOption('withdrawal');
+ await adjust.getByLabel('Montant (MAD)').fill('50');await adjust.getByLabel(/^Explication/).fill('TEST physical withdrawal');
+ await submit(page,adjust.getByRole('button',{name:'Confirmer le mouvement'}),'/api/cash/adjustments','POST',201);
+ assert.equal((await get(branch)).expectedCashCents,25000);
+ const close=page.getByRole('form',{name:'Clôturer la caisse'});await close.getByLabel('Espèces comptées (MAD)').fill('250');
+ await submit(page,close.getByRole('button',{name:'Clôturer la caisse'}),'/api/cash/close','POST',201);
+ const closed=await get(branch);assert.equal(closed.closing.countedCashCents,25000);assert.equal(closed.closing.differenceCents,0);
+ await page.screenshot({path:dir+'/cash-manager-fr.png',fullPage:true});
+ record({id:'RC17-cash-manager-browser',status:'PASS',scope:'real Chromium forms + API + PostgreSQL',evidence:{opening:20000,reviewCadences:['weekly','monthly','manual'],deposit:10000,withdrawal:5000,counted:25000,variance:0}});
+ await page.close();
+ // A separate branch, time-shifted synthetic anchor only. Employee never gets cash.close.
+ const b=(await api.post('/api/branches').set(csrf).send({code:'CB',name:'TEST Carry',city:'Casablanca'}).expect(201)).body.id;
+ await api.put('/api/users/'+employee.id+'/branches').set(csrf).send({branchIds:[b]}).expect(204);
+ await pool.query("INSERT INTO cash_openings(branch_id,business_date,amount_cents,reason,opened_by) VALUES($1,(now() AT TIME ZONE 'Africa/Casablanca')::date-3,80000,'TEST prior opening',$2)",[b,manager.id]);
+ await pool.query("INSERT INTO expenses(branch_id,category,amount_cents,method,spent_on,created_by) VALUES($1,'parking',10000,'cash',(now() AT TIME ZONE 'Africa/Casablanca')::date-2,$2)",[b,employee.id]);
+ const mobile=await login(employee,390);await mobile.goto(origin+'/cash');await mobile.getByText(/Solde reporté \(calculé\)/).waitFor();
+ assert.equal((await get(b)).expectedCashCents,70000);await mobile.getByText('Contrôle à effectuer — les opérations restent disponibles.').waitFor();
+ assert.equal(await mobile.getByRole('form',{name:'Fond de caisse'}).count(),0);assert.equal(await mobile.getByLabel('Fréquence du contrôle').count(),0);
+ const exp=mobile.getByRole('form',{name:'Ajouter une dépense'});await exp.getByLabel('Catégorie').selectOption('parking');await exp.getByLabel('Montant (MAD)').fill('100');
+ await submit(mobile,exp.getByRole('button',{name:'Ajouter une dépense'}),'/api/cash/expenses','POST',201);
+ assert.equal((await get(b)).expectedCashCents,60000);
+ await mobile.locator('button[lang=ar]').first().click();await mobile.waitForFunction(()=>document.documentElement.lang==='ar');
+ const layout=await mobile.evaluate(()=>({width:innerWidth,scroll:document.documentElement.scrollWidth,dir:document.documentElement.dir}));
+ assert.equal(layout.dir,'rtl');assert.ok(layout.scroll<=layout.width+1,JSON.stringify(layout));await mobile.screenshot({path:dir+'/cash-employee-ar.png',fullPage:true});
+ record({id:'RC17-cash-employee-browser',status:'PASS',scope:'real Chromium mobile, manager absent',evidence:{carried:70000,expense:10000,expected:60000,managerControlsHidden:true,reviewOverdue:true,layout}});
+ assert.equal(errors.length,0);
+}catch(e){record({id:'RC17-cash-browser',status:'FAIL',error:String(e.message).slice(0,600)});process.exitCode=1;}finally{await browser?.close();if(server)await new Promise(resolve=>server.close(resolve));await pool.end();}

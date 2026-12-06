@@ -92,7 +92,8 @@ export function ReservationFormPage() {
 }
 
 function ReservationForm({ id, initial }: { id?: string; initial: FormState }) {
-  const { can } = useAuth();
+  const { can, me } = useAuth();
+  const isManager = me?.user.role === 'manager';
   const { t, lang, formatDateTime } = useI18n();
   const navigate = useNavigate();
   const [f, setF] = useState<FormState>(initial);
@@ -101,7 +102,12 @@ function ReservationForm({ id, initial }: { id?: string; initial: FormState }) {
   const [quoteError, setQuoteError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const set = <K extends keyof FormState>(k: K, v: FormState[K]) => setF((x) => ({ ...x, [k]: v }));
+  const [maintenanceReason, setMaintenanceReason] = useState('');
+  const [maintenanceConfirmed, setMaintenanceConfirmed] = useState(false);
+  const set = <K extends keyof FormState>(k: K, v: FormState[K]) => {
+    if (k === 'vehicleId' || k === 'start' || k === 'end') { setMaintenanceConfirmed(false); setMaintenanceReason(''); }
+    setF((x) => ({ ...x, [k]: v }));
+  };
 
   const datesOk = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(f.start) && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(f.end) && f.end > f.start;
   const customers = useApi<{ items: Customer[] }>(!f.customer && search.trim().length >= 2 ? `/customers?q=${encodeURIComponent(search.trim())}` : null);
@@ -158,18 +164,20 @@ function ReservationForm({ id, initial }: { id?: string; initial: FormState }) {
 
   const shownQuote = body ? quote : null;
   const priceDiffers = shownQuote?.priceChanged ?? false;
+  const needsMaintenanceApproval = vehicle?.status === 'maintenance' || shownQuote?.requiresMaintenanceApproval === true;
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!body) return;
+    if (!body || (needsMaintenanceApproval && (!isManager || !maintenanceConfirmed || maintenanceReason.trim().length < 3))) return;
     setBusy(true);
     setError(null);
     try {
-      const saved = await api<{ reservation: Reservation }>(id ? `/reservations/${id}` : '/reservations', { method: id ? 'PUT' : 'POST', body });
+      const saved = await api<{ reservation: Reservation }>(id ? `/reservations/${id}` : '/reservations', { method: id ? 'PUT' : 'POST', body: { ...body, ...(needsMaintenanceApproval ? { maintenanceApproved: maintenanceConfirmed, maintenanceReason: maintenanceReason.trim() } : {}) } });
       navigate(`/reservations/${saved.reservation.id}`, { replace: true, state: { notice: t('res.saved') } });
     } catch (err) {
       if (err instanceof ApiError && err.code === 'vehicle_unavailable') setError(t('res.unavailable'));
       else if (err instanceof ApiError && err.code === 'customer_blocked') setError(t('res.error.customer_blocked'));
+      else if (err instanceof ApiError && ['maintenance_approval_required', 'maintenance_confirmation_required', 'maintenance_future_only'].includes(err.code)) setError(t(`res.error.${err.code}` as MessageKey));
       else if (err instanceof ApiError && err.status === 403) setError(t('res.error.priceForbidden'));
       else if (err instanceof ApiError && Array.isArray(err.details) && err.details.some((d) => d.path === 'priceReason')) setError(t('res.error.priceReason'));
       else setError(t(errorKey(err)));
@@ -393,6 +401,12 @@ function ReservationForm({ id, initial }: { id?: string; initial: FormState }) {
               ))}
             </ul>
           )}
+          {needsMaintenanceApproval && (
+            <div className="alert" role="alert">
+              <p>{t('res.maintenanceApproval')}</p>
+              {isManager && <><label className="field"><span>{t('res.maintenanceReason')}</span><textarea maxLength={500} value={maintenanceReason} onChange={(e) => setMaintenanceReason(e.target.value)} /></label><label><input type="checkbox" checked={maintenanceConfirmed} onChange={(e) => setMaintenanceConfirmed(e.target.checked)} /> {t('res.maintenanceConfirm')}</label></>}
+            </div>
+          )}
           {shownQuote && shownQuote.conflicts.length > 0 && (
             <div className="alert alert-error" role="alert">
               {t('res.unavailable')}
@@ -426,7 +440,7 @@ function ReservationForm({ id, initial }: { id?: string; initial: FormState }) {
           <button
             type="submit"
             className="btn btn-primary btn-lg"
-            disabled={busy || !body || Boolean(f.customer?.blocked) || (shownQuote !== null && !shownQuote.available) || (priceDiffers && !f.priceReason.trim())}
+            disabled={busy || !body || Boolean(f.customer?.blocked) || (shownQuote !== null && !shownQuote.available) || (priceDiffers && !f.priceReason.trim()) || (needsMaintenanceApproval && (!isManager || !maintenanceConfirmed || maintenanceReason.trim().length < 3))}
           >
             {busy ? t('common.saving') : t('res.save')}
           </button>

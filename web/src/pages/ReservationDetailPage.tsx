@@ -15,7 +15,7 @@ type Action = 'cancel' | 'no-show' | 'reopen';
 export function ReservationDetailPage() {
   const { id = '' } = useParams();
   const location = useLocation();
-  const { can } = useAuth();
+  const { can, me } = useAuth();
   const { t, lang, formatDateTime } = useI18n();
   const { data, error, reload } = useApi<{ reservation: Reservation; events: ReservationEvent[] }>(`/reservations/${id}`);
   const [action, setAction] = useState<Action | null>(null);
@@ -147,13 +147,14 @@ export function ReservationDetailPage() {
                 {t('res.noShow')}
               </button>
             )}
-            {(r.status === 'cancelled' || r.status === 'no_show') && new Date(r.endAt).getTime() > now && (
+            {(r.status === 'cancelled' || r.status === 'no_show') && new Date(r.endAt).getTime() > now && (r.vehicle.status !== 'maintenance' || (me?.user.role === 'manager' && !started)) && (
               <button type="button" className="btn btn-small" onClick={() => setAction('reopen')}>
                 {t('res.reopen')}
               </button>
             )}
           </div>
         )}
+        {r.vehicle.status === 'maintenance' && <p className="alert" role="alert">{t('res.maintenanceApproval')}</p>}
         {action && (
           <ReasonForm
             reservationId={r.id}
@@ -170,7 +171,7 @@ export function ReservationDetailPage() {
             {t('k.openContract')}
           </Link>
         )}
-        {r.status === 'confirmed' && can('contracts.manage') && (
+        {r.status === 'confirmed' && r.vehicle.status === 'available' && can('contracts.manage') && (
           <Link to={`/contracts/new?reservationId=${r.id}`} className="btn btn-primary">
             {t('k.checkout')}
           </Link>

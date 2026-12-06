@@ -84,6 +84,13 @@ describe('migrations', () => {
       expect.objectContaining({ version: '0018', name: 'expense_receipt_upload_claims' }),
       expect.objectContaining({ version: '0019', name: 'road_infractions' }),
       expect.objectContaining({ version: '0020', name: 'rental_refunds' }),
+      expect.objectContaining({ version: '0021', name: 'cash_openings' }),
+      expect.objectContaining({ version: '0022', name: 'cash_continuity' }),
+      expect.objectContaining({ version: '0023', name: 'payment_operations' }),
+      expect.objectContaining({ version: '0024', name: 'expense_operations' }),
+      expect.objectContaining({ version: '0025', name: 'maintenance_operations' }),
+      expect.objectContaining({ version: '0026', name: 'cash_ledger_lock' }),
+      expect.objectContaining({ version: '0027', name: 'cash_recounts' }),
     ]);
     const tables = await ctx.pool.query(
       `SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' ORDER BY table_name`,

@@ -20,7 +20,7 @@ export interface Me {
  * Same-origin fetch wrapper. The session lives in an HttpOnly cookie (never readable by JS);
  * the custom header satisfies the API's anti-CSRF check.
  */
-export async function api<T>(path: string, init: { method?: string; body?: unknown; signal?: AbortSignal } = {}): Promise<T> {
+export async function api<T>(path: string, init: { method?: string; body?: unknown; signal?: AbortSignal; operationId?: string } = {}): Promise<T> {
   let res: Response;
   try {
     res = await fetch(`/api${path}`, {
@@ -29,6 +29,7 @@ export async function api<T>(path: string, init: { method?: string; body?: unkno
       headers: {
         Accept: 'application/json',
         'X-Requested-With': 'fleetora',
+        ...(init.operationId ? { 'Idempotency-Key': init.operationId } : {}),
         ...(init.body !== undefined ? { 'Content-Type': 'application/json' } : {}),
       },
       body: init.body !== undefined ? JSON.stringify(init.body) : undefined,

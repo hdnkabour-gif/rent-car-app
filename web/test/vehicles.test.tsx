@@ -145,3 +145,33 @@ describe('vehicle screens', () => {
     expect(confirm).toBeEnabled();
   });
 });
+
+it('AUDIT maintenance lost response recovers the recorded operation without duplicate expense',async()=>{
+  sessionStorage.clear();
+  let key:string|null=null;
+  let posts=0;
+  const root='/api/maintenance/vehicles/'+VEHICLE_ID;
+  vi.stubGlobal('fetch',vi.fn((url:string,init?:RequestInit)=>{
+    if(url==='/api/auth/me')return json(200,{...employeeMe,user:{...employeeMe.user,role:'manager'},permissions:[...employeeMe.permissions,'vehicles.maintenance']});
+    if(url==='/api/vehicles/'+VEHICLE_ID)return json(200,{vehicle,allowedTransitions:[],history:[]});
+    if(url===root+'/records'&&init?.method==='POST'){
+      posts++;key=new Headers(init.headers).get('Idempotency-Key');
+      return Promise.reject(new Error('lost response'));
+    }
+    if(url.startsWith(root+'/operations/'))return json(200,{id:'saved-record',expenseId:'saved-expense',operationId:key});
+    if(url===root)return json(200,{plans:[],records:[]});
+    return json(404,{});
+  }));
+  const user=userEvent.setup();renderAt('/vehicles/'+VEHICLE_ID);
+  await user.click(await screen.findByRole('button',{name:'Enregistrer un entretien fait'}));
+  const form=await screen.findByRole('form',{name:'Enregistrer un entretien fait'});
+  await user.type(within(form).getByLabelText('Coût (MAD)'),'100');
+  await user.selectOptions(within(form).getByLabelText('Payé maintenant par (crée la dépense)'),'cash');
+  await user.click(within(form).getByRole('button',{name:'Enregistrer'}));
+  expect(await screen.findByText('Cet entretien est déjà enregistré. Ne le saisissez pas deux fois.')).toBeTruthy();
+  expect(key).toMatch(/^[0-9a-f-]{36}$/);
+  expect(posts).toBe(1);
+  await user.click(screen.getByRole('button',{name:'Compris, retour aux entretiens'}));
+  expect(await screen.findByRole('button',{name:'Enregistrer un entretien fait'})).toBeTruthy();
+  expect(posts).toBe(1);sessionStorage.clear();
+});

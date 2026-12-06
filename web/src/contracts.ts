@@ -96,11 +96,13 @@ export type PaymentMethod = 'cash' | 'transfer' | 'cheque' | 'card';
 
 export interface Payment {
   id: string;
+  operationId?: string | null;
   kind: PaymentKind;
   method: PaymentMethod;
   amountCents: number;
   reference: string | null;
   reason: string | null;
+  refundsId?: string | null;
   reversesId: string | null;
   reversedBy: string | null;
   createdAt: string;
